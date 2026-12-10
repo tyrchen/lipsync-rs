@@ -191,6 +191,10 @@ impl WhisperEncoder {
     ///
     /// Propagates any [`mlx_rs::error::Exception`] from MLX ops.
     pub fn encode_mel(&self, mel_bcl: &Array) -> Result<Array> {
+        self.encode_mel_inner(mel_bcl, true)
+    }
+
+    fn encode_mel_inner(&self, mel_bcl: &Array, apply_final_ln: bool) -> Result<Array> {
         // (B, 80, 3000) -> NLC (B, 3000, 80) in FP16
         let x = mel_bcl
             .transpose_axes(&[0, 2, 1])?
@@ -209,19 +213,39 @@ impl WhisperEncoder {
             states.push(x.clone());
             x = layer.forward(&x)?;
         }
-        states.push(self.layer_norm.forward(&x)?);
+        if apply_final_ln {
+            states.push(self.layer_norm.forward(&x)?);
+        } else {
+            states.push(x);
+        }
 
         let refs: Vec<&Array> = states.iter().collect();
         Ok(ops::stack(&refs, 2)?)
     }
 
     /// Encodes an arbitrary-length 16 kHz mono audio buffer into `(1, total_seq, 5, 384)`
-    /// by chunking into 30-second Whisper windows.
+    /// by chunking into 30-second Whisper windows (HF / MuseTalk 1.5 convention with final
+    /// `layer_norm` on layer 4).
     ///
     /// # Errors
     ///
     /// Returns [`AudioError::InvalidAudio`] if `samples_16k` is empty, or propagates MLX errors.
     pub fn encode_pcm_16k(&self, samples_16k: &[f32]) -> Result<Array> {
+        self.encode_pcm_16k_inner(samples_16k, true)
+    }
+
+    /// Encodes an arbitrary-length 16 kHz mono audio buffer into `(1, total_seq, 5, 384)`
+    /// WITHOUT `ln_post` on layer 4, matching `LatentSync/latentsync/whisper/whisper/model.py`
+    /// (`include_embeddings = True`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::InvalidAudio`] if `samples_16k` is empty, or propagates MLX errors.
+    pub fn encode_pcm_16k_raw_last(&self, samples_16k: &[f32]) -> Result<Array> {
+        self.encode_pcm_16k_inner(samples_16k, false)
+    }
+
+    fn encode_pcm_16k_inner(&self, samples_16k: &[f32], apply_final_ln: bool) -> Result<Array> {
         if samples_16k.is_empty() {
             return Err(AudioError::InvalidAudio(
                 "empty 16 kHz PCM slice".to_owned(),
@@ -230,7 +254,7 @@ impl WhisperEncoder {
         let mut seg_outputs = Vec::new();
         for chunk in samples_16k.chunks(N_SAMPLES) {
             let mel = log_mel_spectrogram(chunk)?;
-            let hidden = self.encode_mel(&mel)?;
+            let hidden = self.encode_mel_inner(&mel, apply_final_ln)?;
             hidden.eval()?;
             seg_outputs.push(hidden);
         }

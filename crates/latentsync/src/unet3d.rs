@@ -885,5 +885,21 @@ mod tests {
             max_v < 1.5e-2 && mean_v < 1e-3,
             "L0 pre-aligned vs unaligned 3D UNet diff: max={max_v}, mean={mean_v}"
         );
+
+        // Compare against Python `latentsync-mlx` golden reference values at t=500:
+        let y32 = y_pad.as_dtype(Dtype::Float32).unwrap();
+        y32.eval().unwrap();
+        let s = y32.as_slice::<f32>();
+        let got0 = [s[0], s[1], s[2], s[3]];
+        let off1 = (32 * 32 + 15 * 32 + 15) * 4;
+        let got1 = [s[off1], s[off1 + 1], s[off1 + 2], s[off1 + 3]];
+        let exp0 = [-0.8959961_f32, -0.6894531, -0.578125, -0.7285156];
+        let exp1 = [0.04632568_f32, 0.359375, 0.21948242, 0.44921875];
+        for (a, b) in got0.iter().zip(exp0.iter()) {
+            assert!((a - b).abs() < 2e-2, "got0={got0:?} vs exp0={exp0:?}");
+        }
+        for (a, b) in got1.iter().zip(exp1.iter()) {
+            assert!((a - b).abs() < 2e-2, "got1={got1:?} vs exp1={exp1:?}");
+        }
     }
 }

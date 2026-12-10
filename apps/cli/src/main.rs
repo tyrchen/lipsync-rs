@@ -545,11 +545,9 @@ fn main() -> Result<()> {
                 }
                 (EngineKind::MuseTalkV15, CliPreset::Default) => RenderConfig::musetalk_default(),
                 (EngineKind::LatentSyncV16, CliPreset::TechTalk) => {
-                    let mut c = RenderConfig::latentsync_default();
-                    c.lip_intensity = 0.78;
-                    c.temporal_smooth = 0.12;
-                    c.stabilize = 0.80;
-                    c
+                    // LatentSync 1.6 already produces natural restrained lip motion at full audio
+                    // conditioning with Dynamic CFG; keep fixed desk-camera PiP (stabilize = 0.0).
+                    RenderConfig::latentsync_default()
                 }
                 (EngineKind::LatentSyncV16, CliPreset::Default) => {
                     RenderConfig::latentsync_default()

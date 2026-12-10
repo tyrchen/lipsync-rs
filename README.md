@@ -57,7 +57,7 @@ lipsync prepare avatar_source.mp4 \
 
 ```bash
 # Calm Tech-Talk 320px circular transparent PiP (.mov, HEVC-Alpha, ~18.3 fps on M5 Pro)
-# Compact mouth mask preserves HD chin/cheeks; damped lips + 3-frame smooth + PiP head stabilization
+# Compact mouth mask preserves HD chin/cheeks; damped lips + 3-frame smooth + fixed desk camera
 lipsync render \
   --avatar ./my_avatar.avatar \
   --audio narration_48k.wav \
@@ -81,17 +81,13 @@ lipsync render \
   --codec hevc-alpha \
   --models-dir ./weights
 
-# High-definition 512px LatentSync 1.6 full-frame render (10 steps, neutral reference frame)
+# High-definition 512px LatentSync 1.6 full-frame render (12 steps, Dynamic CFG 1.5->1.0)
 lipsync render \
   --avatar ./my_avatar.avatar \
   --audio narration_48k.wav \
   --out hero_hd.mp4 \
   --engine latentsync \
-  --preset tech-talk \
-  --models-dir ./weights \
-  --steps 10 \
-  --cfg 1.0 \
-  --ref-policy neutral
+  --models-dir ./weights
 ```
 
 ### 5. Run the Persistent GPU Daemon (`lipsync-rs-server`)

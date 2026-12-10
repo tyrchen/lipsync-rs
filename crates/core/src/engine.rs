@@ -354,7 +354,8 @@ impl RenderConfig {
 
     /// Creates the calm "tech-talk" preset for MuseTalk 1.5 V2: compact mouth mask (preserving
     /// original HD chin & cheeks), damped lip amplitude (`0.72`), gentle 3-frame temporal
-    /// smoothing (`0.18`), PiP head stabilization (`0.80`), and crisp dual-radius CAS (`0.85`).
+    /// smoothing (`0.18`), rock-solid fixed desk-camera PiP (`stabilize = 0.0`), and crisp
+    /// dual-radius CAS (`0.85`).
     #[must_use]
     pub fn musetalk_tech_talk() -> Self {
         Self {
@@ -370,13 +371,13 @@ impl RenderConfig {
             mask_mode: MaskMode::CompactMouth,
             lip_intensity: 0.72,
             temporal_smooth: 0.18,
-            stabilize: 0.80,
+            stabilize: 0.0,
         }
     }
 
     /// Creates the recommended high-definition default configuration for LatentSync 1.6
-    /// (`512px`, `10` steps, `No-CFG` or dynamic CFG, neutral reference frame, `vae_decode_batch =
-    /// 2`).
+    /// (`512px`, `12` steps, Dynamic CFG `1.5 -> 1.0` over first 6 steps, same-timestamp
+    /// reference frame, `vae_decode_batch = 2`).
     ///
     /// # Examples
     ///
@@ -386,7 +387,7 @@ impl RenderConfig {
     /// let cfg = RenderConfig::latentsync_default();
     /// assert_eq!(cfg.engine, EngineKind::LatentSyncV16);
     /// assert_eq!(cfg.resolution, 512);
-    /// assert_eq!(cfg.steps, 10);
+    /// assert_eq!(cfg.steps, 12);
     /// assert!(cfg.validate().is_ok());
     /// ```
     #[must_use]
@@ -394,10 +395,14 @@ impl RenderConfig {
         Self {
             engine: EngineKind::LatentSyncV16,
             resolution: EngineKind::LatentSyncV16.native_resolution(),
-            steps: 10,
+            steps: 12,
             sampler: SamplerKind::Ddim,
-            guidance: GuidanceSchedule::Fixed { scale: 1.0 },
-            reference_policy: ReferenceFramePolicy::NeutralSnapshotFrame,
+            guidance: GuidanceSchedule::Dynamic {
+                early_steps: 6,
+                early_scale: 1.5,
+                late_scale: 1.0,
+            },
+            reference_policy: ReferenceFramePolicy::SameTimestampFrame,
             enhance: EnhanceMode::None,
             seed: 1247,
             vae_decode_batch: 2,

@@ -118,19 +118,17 @@ pub fn slice_latentsync_chunks(stacked: &Array, num_samples_16k: usize, fps: u32
     let feat = stacked.index((0, ..seq_avail as i32, .., ..));
 
     let mut frame_tensors = Vec::with_capacity(num_frames);
+    let max_idx = (seq_avail as isize) - 1;
+    // Exact match to `LatentSync/latentsync/whisper/audio2feature.py::get_sliced_feature`:
+    // center_idx = int(vid_idx * 50 / fps), range(center_idx - 4, center_idx + 6).
     for vid_idx in 0..num_frames {
-        let mut window_parts = Vec::with_capacity(5);
-        for dt in -2_isize..=2_isize {
-            let raw_left = (((vid_idx as isize + dt) as f64) * AUDIO_FPS / fps_f) as isize;
-            if raw_left < 1 || raw_left > (seq_avail as isize - 1) {
-                let clamped = raw_left.clamp(0, seq_avail as isize - 1) as i32;
-                let single = feat.index((clamped..clamped + 1, .., ..));
-                let rep = ops::concatenate(&[&single, &single], 0)?;
-                window_parts.push(rep);
-            } else {
-                let start = (raw_left - 1) as i32;
-                window_parts.push(feat.index((start..start + 2, .., ..)));
-            }
+        let center_idx = (((vid_idx as f64) * AUDIO_FPS) / fps_f).floor() as isize;
+        let left_idx = center_idx - 4;
+        let right_idx = center_idx + 6;
+        let mut window_parts = Vec::with_capacity(10);
+        for raw_idx in left_idx..right_idx {
+            let clamped = raw_idx.clamp(0, max_idx) as i32;
+            window_parts.push(feat.index((clamped..clamped + 1, .., ..)));
         }
         let refs: Vec<&Array> = window_parts.iter().collect();
         let combined = ops::concatenate(&refs, 0)?; // (10, 5, 384)

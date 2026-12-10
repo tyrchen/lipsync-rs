@@ -31,7 +31,8 @@ pub use compositor::{compose_frame_rgba, output_dimensions, upscale_mask_2x_f16}
 pub use error::{Result, VideoError};
 pub use geometry::{
     CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, estimate_similarity_2d, latentsync_keep_mask,
-    latentsync_paste_mask, rasterize_compact_mouth_mask, rasterize_jaw_mask, resize_mask_bilinear,
-    resize_rgb_bilinear, scale_affine_out,
+    latentsync_keep_mask_512, latentsync_mask_latent_64, latentsync_paste_mask,
+    rasterize_compact_mouth_mask, rasterize_jaw_mask, resize_mask_bilinear, resize_rgb_bilinear,
+    scale_affine_out,
 };
 pub use media::{VideoMeta, VideoWriter, decode_video_rgb24, probe_video};

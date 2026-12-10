@@ -33,9 +33,10 @@ use crate::{
     error::{Result, VideoError},
     geometry::{
         CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, LS_CROP_H, LS_CROP_W, apply_affine,
-        estimate_similarity_2d, latentsync_keep_mask, latentsync_paste_mask,
-        rasterize_compact_mouth_mask, rasterize_jaw_mask, resize_rgb_bilinear, scale_affine_out,
-        smooth_bbox_sequence, smooth_kps3_sequence, smooth_kps5_sequence, warp_affine_rgb_bilinear,
+        estimate_similarity_2d, latentsync_keep_mask_512, latentsync_mask_latent_64,
+        latentsync_paste_mask, rasterize_compact_mouth_mask, rasterize_jaw_mask,
+        resize_rgb_bilinear, scale_affine_out, smooth_bbox_sequence, smooth_kps3_sequence,
+        smooth_kps5_sequence, warp_affine_rgb_bilinear,
     },
     media::{decode_video_rgb24, transcode_source_frames_mov},
 };
@@ -315,7 +316,7 @@ pub fn prepare_avatar(
         let one = Array::from_f32(1.0).as_dtype(Dtype::Float16)?;
         let ref_norm = faces_arr.multiply(&two)?.subtract(&one)?; // [-1, 1]
 
-        let keep_512: Vec<f16> = latentsync_keep_mask(512)
+        let keep_512: Vec<f16> = latentsync_keep_mask_512()
             .into_iter()
             .map(f16::from_f32)
             .collect();
@@ -326,9 +327,9 @@ pub fn prepare_avatar(
         let ref_latents = vae.encode_scaled_mean_nhwc(&ref_norm, opts.vae_micro_batch_512)?;
         let masked_latents = vae.encode_scaled_mean_nhwc(&masked_norm, opts.vae_micro_batch_512)?;
 
-        let keep_64: Vec<f16> = latentsync_keep_mask(64)
+        let keep_64: Vec<f16> = latentsync_mask_latent_64()
             .into_iter()
-            .map(|v| f16::from_f32(if v > 0.5 { 1.0 } else { 0.0 }))
+            .map(f16::from_f32)
             .collect();
         ref_latents.eval()?;
         masked_latents.eval()?;

@@ -282,14 +282,15 @@ unsafe fn extract_face_landmarks(
     if lb[0] > rb[0] {
         std::mem::swap(&mut lb, &mut rb);
     }
-    // Nose bridge: Vision `noseCrest` runs top-of-bridge -> tip; centroid matches LatentSync's
-    // `[74, 77, 83, 86]` nose-center reference.
-    let nose_bridge = centroid(&nose_crest_pts).unwrap_or(nose_tip);
+    // LatentSync 1.6's InsightFace `[74, 77, 83, 86]` sits ~4px above the nose tip (not at the
+    // eye-level bridge), so using `nose_tip` matches its 3:4 template and keeps glasses clear of
+    // the lower-face mask.
+    let _ = &nose_crest_pts;
 
     Some(FaceLandmarks {
         bbox,
         kps5: [le, re, nose_tip, left_mouth, right_mouth],
-        ls_align_3pt: [lb, rb, nose_bridge],
+        ls_align_3pt: [lb, rb, nose_tip],
         jaw_contour,
         outer_lips,
         inner_lips,

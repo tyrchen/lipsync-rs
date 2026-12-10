@@ -195,12 +195,13 @@ fn crop_head_window_stabilized(
     let aspect = (out_w as f32) / (out_h.max(1) as f32);
 
     if stab <= 1e-4 {
-        let bw = (bbox[2] - bbox[0]).max(32.0);
-        let bh = (bbox[3] - bbox[1]).max(32.0);
-        let cx = 0.5 * (bbox[0] + bbox[2]);
-        let cy = 0.5 * (bbox[1] + bbox[3]) + 0.06 * bh;
+        // Default desktop fixed-camera mode: lock ONE static crop window across the entire clip
+        // using `anchor` (median face center + median span) so the background never pans, tilts,
+        // or zooms while the speaker's natural subtle head micro-motion stays authentic.
+        let cx = anchor.center[0];
+        let cy = anchor.center[1] + 0.04 * anchor.face_span;
 
-        let base_h = (bw.max(bh) * 2.15)
+        let base_h = (anchor.face_span * 2.25)
             .min(bg_h as f32)
             .min((bg_w as f32) / aspect);
         let crop_h = (base_h.round() as u32).clamp(16, bg_h);

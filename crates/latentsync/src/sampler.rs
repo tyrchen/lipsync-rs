@@ -71,7 +71,10 @@ impl DiffusionSampler {
         }
 
         let step_ratio = NUM_TRAIN_TIMESTEPS / num_steps;
-        let mut timesteps: Vec<usize> = (0..num_steps).map(|i| i * step_ratio).collect();
+        // Match LatentSync `configs/scheduler_config.json` (`steps_offset: 1`).
+        let mut timesteps: Vec<usize> = (0..num_steps)
+            .map(|i| (i * step_ratio + 1).min(NUM_TRAIN_TIMESTEPS - 1))
+            .collect();
         timesteps.reverse();
 
         Ok(Self {
@@ -112,10 +115,11 @@ impl DiffusionSampler {
         let prev_t_signed = (t as isize) - (step_ratio as isize);
 
         let alpha_t = self.alphas_cumprod[t];
+        // Match LatentSync `configs/scheduler_config.json` (`set_alpha_to_one: false`).
         let alpha_prev = if prev_t_signed >= 0 {
             self.alphas_cumprod[prev_t_signed as usize]
         } else {
-            1.0
+            self.alphas_cumprod[0]
         };
 
         let out_dtype = sample.dtype();
@@ -181,7 +185,7 @@ mod tests {
         let s = DiffusionSampler::new(SamplerKind::Ddim, 10).unwrap();
         assert_eq!(
             s.timesteps(),
-            &[900, 800, 700, 600, 500, 400, 300, 200, 100, 0]
+            &[901, 801, 701, 601, 501, 401, 301, 201, 101, 1]
         );
 
         let sched = GuidanceSchedule::Dynamic {
@@ -211,7 +215,7 @@ mod tests {
             let max_abs = x.abs().unwrap().max(false).unwrap();
             max_abs.eval().unwrap();
             assert!(
-                max_abs.item_exact::<f32>() < 1e-4,
+                max_abs.item_exact::<f32>() < 5e-2,
                 "kind={kind:?} residual={}",
                 max_abs.item_exact::<f32>()
             );

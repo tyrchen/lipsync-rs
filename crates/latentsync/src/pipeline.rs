@@ -123,11 +123,11 @@ impl LatentSyncPipeline {
         lip_intensity: f32,
         temporal_smooth: f32,
     ) -> Result<Array> {
-        let stacked = self.whisper.encode_pcm_16k(samples_16k)?;
+        let stacked = self.whisper.encode_pcm_16k_raw_last(samples_16k)?;
         let mut chunks = slice_latentsync_chunks(&stacked, samples_16k.len(), fps)?;
         if lip_intensity < 1.0 - 1e-4 || temporal_smooth > 1e-4 {
             let silence_pcm = vec![0.0_f32; 16_000];
-            let sil_stacked = self.whisper.encode_pcm_16k(&silence_pcm)?;
+            let sil_stacked = self.whisper.encode_pcm_16k_raw_last(&silence_pcm)?;
             let sil_chunks = slice_latentsync_chunks(&sil_stacked, silence_pcm.len(), fps)?;
             let mid = (sil_chunks.shape()[0] / 2).max(0);
             let sil_ref = sil_chunks.index((mid..mid + 1, .., ..));

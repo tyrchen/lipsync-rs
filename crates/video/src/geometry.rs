@@ -280,18 +280,123 @@ fn sample_rgb_bilinear(src: &[u8], sw: i32, sh: i32, sx: f32, sy: f32) -> [u8; 3
 
 /// Unpacks LatentSync 1.6's exact binary keep-mask (`1.0 = keep upper face`, `0.0 = regenerate
 /// mouth/chin`) and resizes it to `[size, size]`.
+///
+/// For `size == 512`, delegates to [`latentsync_keep_mask_512`] (separable Lanczos-4 matching
+/// OpenCV `INTER_LANCZOS4 / 255.0`).
 #[must_use]
 pub fn latentsync_keep_mask(size: u32) -> Vec<f32> {
+    if size == 512 {
+        return latentsync_keep_mask_512();
+    }
+    let base = unpack_latentsync_mask_256_f32();
+    if size == 256 {
+        return base;
+    }
+    resize_mask_bilinear(&base, 256, 256, size, size)
+}
+
+fn unpack_latentsync_mask_256_f32() -> Vec<f32> {
     let mut base = vec![0.0_f32; 256 * 256];
     for (idx, dst) in base.iter_mut().enumerate() {
         let byte = LATENTSYNC_MASK_256_BITS[idx >> 3];
         let bit = (byte >> (idx & 7)) & 1;
         *dst = if bit == 1 { 1.0 } else { 0.0 };
     }
-    if size == 256 {
-        return base;
+    base
+}
+
+fn lanczos4_weight(x: f64) -> f64 {
+    let ax = x.abs();
+    if ax < 1e-7 {
+        return 1.0;
     }
-    resize_mask_bilinear(&base, 256, 256, size, size)
+    if ax >= 4.0 {
+        return 0.0;
+    }
+    let px = std::f64::consts::PI * ax;
+    let p4 = px * 0.25;
+    (px.sin() / px) * (p4.sin() / p4)
+}
+
+/// Resizes LatentSync 1.6's fixed `256x256` keep-mask to `512x512` using separable Lanczos-4
+/// (`a = 4`) quantized to `u8 / 255.0`, matching upstream `cv2.resize(mask, (512, 512),
+/// cv2.INTER_LANCZOS4) / 255.0` within 1 LSB.
+#[must_use]
+pub fn latentsync_keep_mask_512() -> Vec<f32> {
+    const SRC: usize = 256;
+    const DST: usize = 512;
+    let src: Vec<f64> = unpack_latentsync_mask_256_f32()
+        .into_iter()
+        .map(|v| f64::from(v) * 255.0)
+        .collect();
+
+    // Precompute 8-tap Lanczos-4 weights per destination coordinate for 2x upscaling.
+    let mut taps = Vec::with_capacity(DST);
+    for d in 0..DST {
+        let s = (d as f64 + 0.5) * 0.5 - 0.5;
+        let i0 = s.floor() as isize;
+        let mut ws = [0.0_f64; 8];
+        let mut wsum = 0.0_f64;
+        for (slot, k) in ws.iter_mut().zip(-3_isize..=4_isize) {
+            let w = lanczos4_weight(s - ((i0 + k) as f64));
+            *slot = w;
+            wsum += w;
+        }
+        let inv = if wsum.abs() > 1e-12 { 1.0 / wsum } else { 1.0 };
+        for w in &mut ws {
+            *w *= inv;
+        }
+        taps.push((i0, ws));
+    }
+
+    // Horizontal pass: 256x256 -> 256x512.
+    let mut tmp = vec![0.0_f64; SRC * DST];
+    for y in 0..SRC {
+        let srow = y * SRC;
+        let trow = y * DST;
+        for (dx, &(i0, ws)) in taps.iter().enumerate() {
+            let mut acc = 0.0_f64;
+            for (slot, k) in ws.iter().zip(-3_isize..=4_isize) {
+                let ix = (i0 + k).clamp(0, (SRC as isize) - 1) as usize;
+                acc += src[srow + ix] * *slot;
+            }
+            tmp[trow + dx] = acc;
+        }
+    }
+
+    // Vertical pass: 256x512 -> 512x512, rounding to u8 / 255.0 to match cv2.resize on uint8.
+    let mut out = vec![0.0_f32; DST * DST];
+    for (dy, &(i0, ws)) in taps.iter().enumerate() {
+        let orow = dy * DST;
+        for dx in 0..DST {
+            let mut acc = 0.0_f64;
+            for (slot, k) in ws.iter().zip(-3_isize..=4_isize) {
+                let iy = (i0 + k).clamp(0, (SRC as isize) - 1) as usize;
+                acc += tmp[iy * DST + dx] * *slot;
+            }
+            let q = acc.round().clamp(0.0, 255.0) as f32;
+            out[orow + dx] = q / 255.0;
+        }
+    }
+    out
+}
+
+/// Downsamples [`latentsync_keep_mask_512`] to `64x64` using nearest-neighbor subsampling
+/// (`mask_512[y * 8, x * 8]`), matching PyTorch `torch.nn.functional.interpolate(mask,
+/// size=(64, 64), mode="nearest")` and preserving the exact Lanczos-4 boundary values the
+/// LatentSync 1.6 U-Net was trained on.
+#[must_use]
+pub fn latentsync_mask_latent_64() -> Vec<f32> {
+    let m512 = latentsync_keep_mask_512();
+    let mut out = Vec::with_capacity(64 * 64);
+    for y in 0..64 {
+        let sy = y * 8;
+        for x in 0..64 {
+            let sx = x * 8;
+            out.push(m512[sy * 512 + sx]);
+        }
+    }
+    out
 }
 
 /// Builds the soft-feathered LatentSync 1.6 paste-back blend mask (`1.0 = paste generated mouth`,
@@ -673,5 +778,21 @@ mod tests {
         // Top-center forehead must be kept (1.0), lower mouth center must be regenerated (0.0).
         assert!(m512[32 * 512 + 256] > 0.99);
         assert!(m512[360 * 512 + 256] < 0.01);
+
+        // Verify exact Lanczos-4 + nearest-neighbor 64x64 boundary fingerprint required by
+        // LatentSync 1.6's trained U-Net (nose-notch edge at x=44 and horizontal edge at y=32).
+        let m64 = latentsync_mask_latent_64();
+        assert_eq!(m64.len(), 64 * 64);
+        assert!(m64[24 * 64 + 2] > 0.99, "left border mismatch");
+        assert!(
+            (m64[24 * 64 + 44] - 0.96).abs() < 0.02,
+            "nose-notch right edge={}",
+            m64[24 * 64 + 44]
+        );
+        assert!(
+            (m64[32 * 64 + 24] - 0.22).abs() < 0.02,
+            "nose-notch bottom edge={}",
+            m64[32 * 64 + 24]
+        );
     }
 }
