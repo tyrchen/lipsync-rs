@@ -24,6 +24,9 @@ pub struct FaceLandmarks {
     /// Five canonical keypoints `[left_eye, right_eye, nose_tip, left_mouth, right_mouth]`
     /// in image pixel coordinates (viewer's left eye first, matching InsightFace ordering).
     pub kps5: [[f32; 2]; 5],
+    /// Three alignment keypoints `[left_eyebrow_center, right_eyebrow_center, nose_bridge]`
+    /// matching LatentSync 1.6's 3:4 upright `AlignRestore` template.
+    pub ls_align_3pt: [[f32; 2]; 3],
     /// Jawline / face contour polygon points in pixel coordinates (left temple -> chin -> right
     /// temple).
     pub jaw_contour: Vec<[f32; 2]>,
@@ -225,6 +228,15 @@ unsafe fn extract_face_landmarks(
         .or_else(|| unsafe { landmarks.rightEye() })
         .map(|r| unsafe { region_points_in_pixels(&r, bb, img_w, img_h) })
         .unwrap_or_default();
+    let left_brow_pts = unsafe { landmarks.leftEyebrow() }
+        .map(|r| unsafe { region_points_in_pixels(&r, bb, img_w, img_h) })
+        .unwrap_or_default();
+    let right_brow_pts = unsafe { landmarks.rightEyebrow() }
+        .map(|r| unsafe { region_points_in_pixels(&r, bb, img_w, img_h) })
+        .unwrap_or_default();
+    let nose_crest_pts = unsafe { landmarks.noseCrest() }
+        .map(|r| unsafe { region_points_in_pixels(&r, bb, img_w, img_h) })
+        .unwrap_or_default();
     let nose_pts = unsafe { landmarks.nose() }
         .map(|r| unsafe { region_points_in_pixels(&r, bb, img_w, img_h) })
         .unwrap_or_default();
@@ -265,9 +277,19 @@ unsafe fn extract_face_landmarks(
         .fold(f32::NEG_INFINITY, f32::max);
     let lip_openness = ((max_y - min_y).max(0.0)) / eye_dist;
 
+    let mut lb = centroid(&left_brow_pts).unwrap_or(le);
+    let mut rb = centroid(&right_brow_pts).unwrap_or(re);
+    if lb[0] > rb[0] {
+        std::mem::swap(&mut lb, &mut rb);
+    }
+    // Nose bridge: Vision `noseCrest` runs top-of-bridge -> tip; centroid matches LatentSync's
+    // `[74, 77, 83, 86]` nose-center reference.
+    let nose_bridge = centroid(&nose_crest_pts).unwrap_or(nose_tip);
+
     Some(FaceLandmarks {
         bbox,
         kps5: [le, re, nose_tip, left_mouth, right_mouth],
+        ls_align_3pt: [lb, rb, nose_bridge],
         jaw_contour,
         outer_lips,
         inner_lips,

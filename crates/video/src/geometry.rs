@@ -9,14 +9,15 @@ const LATENTSYNC_MASK_256_BITS: &[u8] = include_bytes!("../assets/latentsync_mas
 
 /// Canonical MuseTalk 1.5 V2 upright 5-point face template in `256x256` coordinates.
 ///
-/// Places eyes horizontally at `y = 92` and the nose tip at `(128, 128)`, keeping the entire
-/// mouth and chin strictly below the `y = 128` half-mask line regardless of head tilt.
+/// Matches MuseTalk 1.5's tight face-bbox training scale (`eye_dist = 108 px`, nose tip at
+/// `(128, 126)`), keeping the entire mouth/chin strictly below `y = 128` while maximizing mouth
+/// pixel resolution inside the 32x32 latent grid.
 pub const CANONICAL_5PT_256: [[f32; 2]; 5] = [
-    [92.0, 92.0],   // viewer's left eye
-    [164.0, 92.0],  // viewer's right eye
-    [128.0, 128.0], // nose tip
-    [100.0, 168.0], // left mouth corner
-    [156.0, 168.0], // right mouth corner
+    [74.0, 74.0],   // viewer's left eye
+    [182.0, 74.0],  // viewer's right eye
+    [128.0, 126.0], // nose tip
+    [84.0, 180.0],  // left mouth corner
+    [172.0, 180.0], // right mouth corner
 ];
 
 /// Canonical LatentSync 1.6 3-point upright face template in `420x560` (3:4) coordinates
@@ -129,6 +130,28 @@ pub fn smooth_kps5_sequence(raw: &[[[f32; 2]; 5]]) -> Vec<[[f32; 2]; 5]> {
             let offset = (k as isize) - 2;
             let idx = (i as isize + offset).clamp(0, (n as isize) - 1) as usize;
             for p in 0..5 {
+                acc[p][0] += raw[idx][p][0] * w;
+                acc[p][1] += raw[idx][p][1] * w;
+            }
+        }
+        out.push(acc);
+    }
+    out
+}
+
+/// Applies 5-frame Gaussian temporal smoothing `[0.06, 0.24, 0.40, 0.24, 0.06]` to a sequence
+/// of 3-point LatentSync alignment landmarks.
+#[must_use]
+pub fn smooth_kps3_sequence(raw: &[[[f32; 2]; 3]]) -> Vec<[[f32; 2]; 3]> {
+    const WEIGHTS: [f32; 5] = [0.06, 0.24, 0.40, 0.24, 0.06];
+    let n = raw.len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut acc = [[0.0_f32; 2]; 3];
+        for (k, &w) in WEIGHTS.iter().enumerate() {
+            let offset = (k as isize) - 2;
+            let idx = (i as isize + offset).clamp(0, (n as isize) - 1) as usize;
+            for p in 0..3 {
                 acc[p][0] += raw[idx][p][0] * w;
                 acc[p][1] += raw[idx][p][1] * w;
             }
@@ -273,13 +296,52 @@ pub fn latentsync_keep_mask(size: u32) -> Vec<f32> {
 
 /// Builds the soft-feathered LatentSync 1.6 paste-back blend mask (`1.0 = paste generated mouth`,
 /// `0.0 = keep original background`) at `size x size`.
+///
+/// Erodes inward slightly before feathering so the blended region stays strictly inside the
+/// clean generated mouth/chin area without leaking boundary-seam pixels onto the cheeks.
 #[must_use]
 pub fn latentsync_paste_mask(size: u32) -> Vec<f32> {
     let keep = latentsync_keep_mask(size);
     let raw_paste: Vec<f32> = keep.into_iter().map(|v| 1.0 - v).collect();
     let s = size as usize;
-    let radius = (s / 24).max(4);
-    separable_box_blur_3pass(&raw_paste, s, s, radius)
+    let erode_r = (s / 48).max(2);
+    let eroded = erode_binary_mask(&raw_paste, s, s, erode_r);
+    let blur_r = (s / 48).max(3);
+    separable_box_blur_3pass(&eroded, s, s, blur_r)
+}
+
+fn erode_binary_mask(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut tmp = vec![0.0_f32; w * h];
+    let mut out = vec![0.0_f32; w * h];
+    // Separable min-filter (horizontal then vertical)
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(r);
+            let x1 = (x + r).min(w - 1);
+            let mut m = 1.0_f32;
+            for k in x0..=x1 {
+                if src[row + k] < m {
+                    m = src[row + k];
+                }
+            }
+            tmp[row + x] = m;
+        }
+    }
+    for x in 0..w {
+        for y in 0..h {
+            let y0 = y.saturating_sub(r);
+            let y1 = (y + r).min(h - 1);
+            let mut m = 1.0_f32;
+            for k in y0..=y1 {
+                if tmp[k * w + x] < m {
+                    m = tmp[k * w + x];
+                }
+            }
+            out[y * w + x] = m;
+        }
+    }
+    out
 }
 
 /// Builds the MuseTalk 1.5 V2 lower-face jaw polygon blend mask (`[size, size]` in `[0.0, 1.0]`).
@@ -334,12 +396,17 @@ pub fn rasterize_jaw_mask(
     let blur_r = (s / 24).max(3);
     mask = separable_box_blur_3pass(&mask, s, s, blur_r);
 
-    // Zero out everything above nose tip smoothly (0 above 0.46*size, ramp to 1 by 0.52*size).
+    // Zero out above nose tip (0..0.52*size) and taper cleanly inside the bottom 12px border
+    // so extreme head tilts never clip against the 256px crop floor.
     let y_lo = 0.46 * sf;
     let y_hi = 0.52 * sf;
+    let bot_hi = sf - 14.0;
+    let bot_lo = sf - 4.0;
     for y in 0..s {
         let yf = y as f32;
-        let ramp = ((yf - y_lo) / (y_hi - y_lo)).clamp(0.0, 1.0);
+        let top_ramp = ((yf - y_lo) / (y_hi - y_lo)).clamp(0.0, 1.0);
+        let bot_ramp = ((bot_lo - yf) / (bot_lo - bot_hi)).clamp(0.0, 1.0);
+        let ramp = top_ramp * bot_ramp;
         let row = y * s;
         for x in 0..s {
             mask[row + x] *= ramp;

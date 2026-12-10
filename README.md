@@ -1,33 +1,124 @@
 # lipsync-rs
 
-Apple Silicon local lip-sync digital human engine and reusable Rust crates supporting **MuseTalk 1.5 V2** (256px realtime PiP, MIT weights) and **LatentSync 1.6** (512px high-definition lips, OpenRAIL++ weights).
+Pure-Rust, Apple Silicon local lip-sync digital human engine and reusable crate workspace built on **MLX 0.32.5 (Metal 4 NAX)**, custom **Metal (MSL)** fused kernels, native **Apple Vision / Core ML** 76-point face tracking, and hardware **VideoToolbox** encoding (including transparent circular and rounded-rectangle **HEVC with Alpha** / **ProRes 4444** Picture-in-Picture overlays).
 
-Design specification: `clade:RFC-87` · Benchmarks & visual A/B: `clade:RES-176`.
+Supports two complementary engines over a single shared FP16 **Whisper-tiny** audio encoder (`15.7 MiB`) and **SD 1.5 VAE** (`sd-vae-ft-mse`, `159.6 MiB`):
 
-## Workspace Layout (M0)
+| Engine | Resolution | Mode | Best For | Weight License | M5 Pro E2E Throughput (160f / 6.4s) | Peak GPU RAM |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **MuseTalk 1.5 V2** | 256×256 | Single-step 2D U-Net + 5-pt upright align + jaw mask + luma CAS | Fast PiP overlays, high-volume batch narration | MIT | **16.4 fps** (320px HEVC-Alpha PiP) / **15.4 fps** (1080×1920) | **4.55 GiB** |
+| **LatentSync 1.6** | 512×512 | 13-ch 3D U-Net + AnimateDiff temporal attention + Dynamic CFG + neutral ref | Close-up HD hero shots, photorealistic lips & teeth | OpenRAIL++ | **1.03 fps** (10-step No-CFG, 1080×1920) | **6.93 GiB** *(86% lower than 49.5 GiB PyTorch MPS)* |
 
-- `crates/core` (`lipsync-rs-core`): Engine configs, `.avatar` snapshot manifest, ping-pong frame indexer, PiP & VideoToolbox output specs (`#![forbid(unsafe_code)]`).
-- `crates/runtime` (`lipsync-rs-runtime`): Apple Silicon GPU detection, M5 NAX startup audit, and MLX unified memory guardrails (`#![forbid(unsafe_code)]`).
-- `crates/loader` (`lipsync-rs-loader`): Selective Hugging Face manifests (pruning 4.3 GB of LatentSync training artifacts), zero-overhead safetensors header inspector, FP16 enforcement, and SD 1.5 L0 `head_dim 40 -> 64` pre-alignment.
-- `apps/cli` (`lipsync`): Local CLI (`doctor`, `inspect-weights`, `model-info`).
-- `apps/server` (`lipsync-rs-server`): Persistent local inference daemon scaffold.
+## Architecture & Workspace Crates
 
-## Quick Start (Apple Silicon)
+External Rust applications can embed the full dual-engine pipeline via a single dependency on `lipsync-rs-engine`, or consume individual crates directly:
+
+- `crates/core` (`lipsync-rs-core`): Shared domain types (`EngineKind`, `RenderConfig`, `GuidanceSchedule`, `PipLayout`, `VideoCodec`, `AvatarManifest`, `PingPongIndex`).
+- `crates/runtime` (`lipsync-rs-runtime`): Apple Silicon chip/GPU generation detection, M5+ Metal 4 NAX `mlx.metallib` audit, and unified memory guardrails.
+- `crates/loader` (`lipsync-rs-loader`): Hugging Face downloader (skips 4.3 GB of non-inference LatentSync training artifacts), zero-RAM safetensors header auditor, strict FP16 casting, and load-time SD 1.5 L0 `head_dim 40 -> 64` FlashAttention NAX pre-alignment.
+- `crates/kernels` (`lipsync-rs-kernels`): Custom Metal (MSL) kernels — fused 32-group NHWC `GroupNorm` / `GroupNorm + SiLU`, and single-pass inverse-affine warp + jaw mask blend + luma CAS + RGBA PiP alpha mask.
+- `crates/audio` (`lipsync-rs-audio`): Pure-Rust WAV resampler (`hound`), exact HF Slaney 80-bin Log-Mel spectrogram, 4-layer Whisper-tiny encoder, and MuseTalk/LatentSync feature window slicing.
+- `crates/vae` (`lipsync-rs-vae`): Shared FP16 NHWC `AutoencoderKL` with streaming micro-batch encode/decode and fused Metal GroupNorm.
+- `crates/musetalk` (`lipsync-rs-musetalk`): MuseTalk 1.5 V2 single-step 2D U-Net and pipeline.
+- `crates/latentsync` (`lipsync-rs-latentsync`): LatentSync 1.6 13-channel 3D U-Net with strictly FP16 AnimateDiff temporal positional encodings, `DDIM` & 2nd-order `DPM-Solver++` samplers, and Dynamic CFG scheduling.
+- `crates/coreml-face` (`lipsync-rs-coreml-face`): Native macOS Apple Vision / Core ML (ANE) 76-point face & eyebrow/jawline/lip landmark detector (zero ONNXRuntime, zero extra model downloads).
+- `crates/video` (`lipsync-rs-video`): Umeyama 2D similarity alignment, temporal smoothing, jaw/LatentSync mask rasterization, `.avatar` snapshot builder/loader, GPU Metal compositor, and VideoToolbox media I/O.
+- `crates/engine` (`lipsync-rs-engine`): Unified `LipSyncEngine` facade sharing VAE + Whisper across both engines with lazy U-Net loading and idle memory unloading.
+- `apps/cli` (`lipsync`): Full-featured CLI (`doctor`, `model-info`, `inspect-weights`, `download`, `prepare`, `render`).
+- `apps/server` (`lipsync-rs-server`): Persistent local HTTP daemon (`axum`) with a dedicated MLX GPU Actor thread (`/v1/health`, `/v1/prepare`, `/v1/render`, `/v1/unload`) and automatic idle U-Net unloading.
+
+## Quick Start
+
+### 1. Build (Apple Silicon macOS)
 
 ```bash
-# 1. Fetch & patch mlx-rs 0.34 against MLX 0.32.5 (M5 NAX enabled)
-make setup-mlx-0325
+# Requires Xcode + ffmpeg (VideoToolbox) + Rust 2024 toolchain
+cargo build --release --bin lipsync --bin lipsync-rs-server
+```
 
-# 2. Verify Apple Silicon GPU & M5 NAX runtime
-make doctor
+### 2. Verify Apple Silicon & Metal 4 NAX
 
-# 3. Inspect a local safetensors checkpoint without loading tensor payloads
-cargo run --release -p lipsync-rs-cli -- inspect-weights path/to/unet.safetensors
+```bash
+lipsync doctor --require-nax
+```
 
-# 4. Run full formatting, clippy, and test gates
-make lint && make test
+### 3. Prepare a Portable `.avatar` Snapshot Once (Native Core ML)
+
+Runs Apple Vision / Core ML 76-point face tracking (~135 fps on M5 Pro), automatically selects the most neutral closed-mouth reference frame, and pre-encodes both 256×256 and 512×512 VAE latent caches:
+
+```bash
+lipsync prepare avatar_source.mp4 \
+  --out ./my_avatar.avatar \
+  --name my_avatar \
+  --models-dir ./weights
+```
+
+### 4. Render Full-Frame or Transparent PiP Overlays
+
+```bash
+# Fast 320px circular transparent PiP (.mov, HEVC with Alpha) for video overlays
+lipsync render \
+  --avatar ./my_avatar.avatar \
+  --audio narration_48k.wav \
+  --out overlay_pip.mov \
+  --engine musetalk \
+  --models-dir ./weights \
+  --pip circle:320 \
+  --codec hevc-alpha
+
+# High-definition 512px LatentSync 1.6 full-frame render (10 steps, neutral reference frame)
+lipsync render \
+  --avatar ./my_avatar.avatar \
+  --audio narration_48k.wav \
+  --out hero_hd.mp4 \
+  --engine latentsync \
+  --models-dir ./weights \
+  --steps 10 \
+  --cfg 1.0 \
+  --ref-policy neutral
+```
+
+### 5. Run the Persistent GPU Daemon (`lipsync-rs-server`)
+
+```bash
+lipsync-rs-server --models-dir ./weights --bind 127.0.0.1:8787 --idle-timeout-secs 1800
+
+# Health check
+curl http://127.0.0.1:8787/v1/health
+
+# Warm render via HTTP JSON
+curl -X POST http://127.0.0.1:8787/v1/render \
+  -H "Content-Type: application/json" \
+  -d '{
+    "avatarDir": "./my_avatar.avatar",
+    "audioWav": "./narration_48k.wav",
+    "outputVideo": "./pip_rounded.mov",
+    "config": {
+      "engine": "museTalkV15",
+      "resolution": 256,
+      "steps": 1,
+      "sampler": "ddim",
+      "guidance": { "kind": "fixed", "scale": 1.0 },
+      "referencePolicy": "sameTimestampFrame",
+      "enhance": { "mode": "lumaCas", "strength": 0.7 },
+      "seed": 1247,
+      "vaeDecodeBatch": 4
+    },
+    "outputSpec": {
+      "layout": { "shape": "roundedRect", "width": 320, "height": 320, "radius": 36 },
+      "codec": "hevcAlpha"
+    }
+  }'
+```
+
+## Development Gates
+
+```bash
+make fmt
+make lint
+make test
 ```
 
 ## License
 
-Repository source code is MIT-licensed. Model weights are fetched on demand by the user from Hugging Face under their respective upstream licenses (`MuseTalk 1.5`: MIT; `LatentSync 1.6`: OpenRAIL++).
+Code is licensed under the MIT License. Downloaded model weights retain their respective upstream licenses (MuseTalk 1.5: MIT; LatentSync 1.6: OpenRAIL++).

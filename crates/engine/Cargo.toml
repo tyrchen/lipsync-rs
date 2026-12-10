@@ -1,0 +1,26 @@
+[package]
+name = "lipsync-rs-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified Apple Silicon lip-sync engine facade combining MuseTalk 1.5 V2, LatentSync 1.6, Core ML avatar preparation, and GPU VideoToolbox rendering."
+
+[dependencies]
+lipsync-rs-audio.workspace = true
+lipsync-rs-core.workspace = true
+lipsync-rs-latentsync.workspace = true
+lipsync-rs-loader.workspace = true
+lipsync-rs-musetalk.workspace = true
+lipsync-rs-runtime.workspace = true
+lipsync-rs-vae.workspace = true
+lipsync-rs-video.workspace = true
+mlx-rs.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

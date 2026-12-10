@@ -73,6 +73,12 @@ pub struct OutputSpec {
 }
 
 impl OutputSpec {
+    /// Creates an output specification for an explicit `layout` and `codec`.
+    #[must_use]
+    pub const fn new(layout: PipLayout, codec: VideoCodec) -> Self {
+        Self { layout, codec }
+    }
+
     /// Builds a transparent circular PiP preset encoded with HEVC with Alpha.
     ///
     /// # Examples

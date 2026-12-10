@@ -34,7 +34,8 @@ use crate::{
     geometry::{
         CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, LS_CROP_H, LS_CROP_W, estimate_similarity_2d,
         latentsync_keep_mask, latentsync_paste_mask, rasterize_jaw_mask, resize_rgb_bilinear,
-        scale_affine_out, smooth_bbox_sequence, smooth_kps5_sequence, warp_affine_rgb_bilinear,
+        scale_affine_out, smooth_bbox_sequence, smooth_kps3_sequence, smooth_kps5_sequence,
+        warp_affine_rgb_bilinear,
     },
     media::{decode_video_rgb24, transcode_source_frames_mov},
 };
@@ -156,10 +157,12 @@ pub fn prepare_avatar(
         neutral_frame_idx, "Core ML face tracking complete"
     );
 
-    // 3. Temporally smooth 5-pt landmarks and bounding boxes (5-frame Gaussian).
+    // 3. Temporally smooth 5-pt landmarks, LatentSync 3-pt brow/nose landmarks, and bboxes.
     let raw_kps5: Vec<[[f32; 2]; 5]> = resolved.iter().map(|d| d.kps5).collect();
+    let raw_ls3: Vec<[[f32; 2]; 3]> = resolved.iter().map(|d| d.ls_align_3pt).collect();
     let raw_bboxes: Vec<[f32; 4]> = resolved.iter().map(|d| d.bbox).collect();
     let smooth_kps5 = smooth_kps5_sequence(&raw_kps5);
+    let smooth_ls3 = smooth_kps3_sequence(&raw_ls3);
     let smooth_bboxes = smooth_bbox_sequence(&raw_bboxes);
 
     // 4. Compute per-frame affine transforms, aligned crops, and feathered jaw masks.
@@ -186,8 +189,7 @@ pub fn prepare_avatar(
         let m256 = estimate_similarity_2d(&smooth_kps5[i], &CANONICAL_5PT_256);
         m_bg_to_256_all.extend_from_slice(&m256.coeffs);
 
-        let src3 = [smooth_kps5[i][0], smooth_kps5[i][1], smooth_kps5[i][2]];
-        let m_ls_3x4 = estimate_similarity_2d(&src3, &CANONICAL_3PT_LS_420X560);
+        let m_ls_3x4 = estimate_similarity_2d(&smooth_ls3[i], &CANONICAL_3PT_LS_420X560);
         let m_ls_512 = scale_affine_out(m_ls_3x4, sx_ls, sy_ls);
         m_bg_to_512_all.extend_from_slice(&m_ls_512.coeffs);
         bboxes_flat.extend_from_slice(&smooth_bboxes[i]);
@@ -316,7 +318,7 @@ pub fn prepare_avatar(
 
         let keep_64: Vec<f16> = latentsync_keep_mask(64)
             .into_iter()
-            .map(f16::from_f32)
+            .map(|v| f16::from_f32(if v > 0.5 { 1.0 } else { 0.0 }))
             .collect();
         ref_latents.eval()?;
         masked_latents.eval()?;
