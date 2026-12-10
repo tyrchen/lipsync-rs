@@ -1505,9 +1505,13 @@ dependencies = [
  "lipsync-rs-engine",
  "lipsync-rs-loader",
  "lipsync-rs-runtime",
+ "lipsync-rs-studio",
  "lipsync-rs-vae",
  "lipsync-rs-video",
+ "reqwest",
+ "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1629,8 +1633,20 @@ name = "lipsync-rs-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "clap",
+ "lipsync-rs-engine",
+ "lipsync-rs-runtime",
+ "lipsync-rs-studio",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "lipsync-rs-studio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
  "lipsync-rs-core",
  "lipsync-rs-engine",
  "lipsync-rs-runtime",
@@ -1639,7 +1655,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 [package]
 name = "lipsync-rs-cli"
-description = "Apple Silicon local lip-sync avatar CLI (MuseTalk 1.5 + LatentSync 1.6)"
+description = "Unified Apple Silicon lip-sync digital human CLI with embedded Lipsync Studio WebUI (MuseTalk 1.5 + MLX GFPGAN + LatentSync 1.6 + VoxCPM bridge)"
 categories = ["multimedia::video", "command-line-utilities"]
-keywords = ["lipsync", "avatar", "apple-silicon", "mlx", "cli"]
+keywords = ["lipsync", "avatar", "apple-silicon", "mlx", "cli", "studio"]
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -23,9 +23,13 @@ lipsync-rs-core.workspace = true
 lipsync-rs-engine.workspace = true
 lipsync-rs-loader.workspace = true
 lipsync-rs-runtime.workspace = true
+lipsync-rs-studio.workspace = true
 lipsync-rs-vae.workspace = true
 lipsync-rs-video.workspace = true
+reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

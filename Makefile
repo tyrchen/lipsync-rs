@@ -60,6 +60,52 @@ check-agent-sync:
 		exit 1; \
 	}
 
+VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+RELEASE_TAG := v$(VERSION)
+RELEASE_PKG := lipsync-$(RELEASE_TAG)-aarch64-apple-darwin
+SIGN_IDENTITY ?= Developer ID Application: Tian Chen (P5YL2MWHJ8)
+
+studio:
+	@cargo run --release --bin lipsync -- studio
+
+package-macos:
+	@cargo build --release --locked --bin lipsync
+	@BIN_PATH=$$(cargo metadata --format-version=1 --no-deps | python3 -c "import json,sys,os; print(os.path.join(json.load(sys.stdin)['target_directory'], 'release', 'lipsync'))"); \
+	METALLIB_PATH=$$(strings "$$BIN_PATH" | grep -oE '/[^"'\''[:space:]]+mlx\.metallib' | head -n 1); \
+	if [ -z "$$METALLIB_PATH" ] || [ ! -f "$$METALLIB_PATH" ]; then \
+		METALLIB_PATH=$$(find "$$(dirname "$$BIN_PATH")/build" -name "mlx.metallib" 2>/dev/null | head -n 1); \
+	fi; \
+	if [ -z "$$METALLIB_PATH" ] || [ ! -f "$$METALLIB_PATH" ]; then \
+		echo "error: could not locate mlx.metallib for $$BIN_PATH" >&2; exit 1; \
+	fi; \
+	rm -rf "dist/$(RELEASE_PKG)" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"; \
+	mkdir -p "dist/$(RELEASE_PKG)"; \
+	cp "$$BIN_PATH" "dist/$(RELEASE_PKG)/lipsync"; \
+	cp "$$METALLIB_PATH" "dist/$(RELEASE_PKG)/mlx.metallib"; \
+	cp LICENSE.md README.md "dist/$(RELEASE_PKG)/"; \
+	chmod +x "dist/$(RELEASE_PKG)/lipsync"; \
+	if [ -n "$(SIGN_IDENTITY)" ]; then \
+		echo "Signing dist/$(RELEASE_PKG)/lipsync with: $(SIGN_IDENTITY)"; \
+		codesign --force --options runtime --timestamp --sign "$(SIGN_IDENTITY)" "dist/$(RELEASE_PKG)/lipsync"; \
+		codesign --verify --deep --strict --verbose=2 "dist/$(RELEASE_PKG)/lipsync"; \
+	fi; \
+	(cd dist && COPYFILE_DISABLE=1 tar -czf "$(RELEASE_PKG).tar.gz" "$(RELEASE_PKG)" && shasum -a 256 "$(RELEASE_PKG).tar.gz" > "$(RELEASE_PKG).tar.gz.sha256"); \
+	ls -lh "dist/$(RELEASE_PKG)/lipsync" "dist/$(RELEASE_PKG)/mlx.metallib" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"
+
+publish-release: package-macos
+	@git diff --quiet || { echo "Working tree is dirty; commit changes before publishing a release." >&2; exit 1; }
+	@git rev-parse "$(RELEASE_TAG)" >/dev/null 2>&1 && { echo "Tag $(RELEASE_TAG) already exists; bump version first." >&2; exit 1; } || true
+	@git tag -a "$(RELEASE_TAG)" -m "Release $(RELEASE_TAG)"
+	@git push origin "$(RELEASE_TAG)"
+	@gh release create "$(RELEASE_TAG)" \
+		"dist/$(RELEASE_PKG).tar.gz" \
+		"dist/$(RELEASE_PKG).tar.gz.sha256" \
+		"docs/install.sh" \
+		--title "$(RELEASE_TAG)" \
+		--generate-notes
+	@gh api "repos/tyrchen/lipsync-rs/releases?per_page=10" > docs/releases.json
+	@echo "Published $(RELEASE_TAG) and refreshed docs/releases.json"
+
 release:
 	@cargo release tag --execute
 	@git cliff -o CHANGELOG.md
@@ -70,4 +116,4 @@ release:
 update-submodule:
 	@git submodule update --init --recursive --remote
 
-.PHONY: build check fmt lint test audit ci doc-backend check-agent-sync release update-submodule
+.PHONY: build check fmt lint test audit ci doc-backend check-agent-sync studio package-macos publish-release release update-submodule

@@ -1,0 +1,25 @@
+[package]
+name = "lipsync-rs-studio"
+description = "Embedded bilingual Lipsync Studio WebUI, HTTP API router, webcam avatar library, and local VoxCPM voice-clone bridge."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+lipsync-rs-core.workspace = true
+lipsync-rs-engine.workspace = true
+lipsync-rs-runtime.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "lipsync-rs-server"
-description = "Persistent Apple Silicon lip-sync HTTP daemon with dedicated MLX GPU Actor thread and idle model unload."
+description = "Standalone HTTP daemon wrapper around lipsync-rs-studio (also built directly into `lipsync studio`)."
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -11,16 +11,11 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
 clap.workspace = true
-lipsync-rs-core.workspace = true
 lipsync-rs-engine.workspace = true
 lipsync-rs-runtime.workspace = true
-reqwest.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+lipsync-rs-studio.workspace = true
 tokio.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]

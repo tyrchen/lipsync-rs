@@ -1,39 +1,58 @@
-//! `lipsync` CLI binary for Apple Silicon local lip-sync engines (`clade:RFC-87`).
+//! Unified `lipsync` CLI for Apple Silicon local lip-sync avatars & embedded Lipsync Studio.
+//!
+//! Running `lipsync` with no subcommand starts the embedded bilingual Lipsync Studio WebUI on
+//! `http://127.0.0.1:8787`, auto-downloads MuseTalk 1.5 FP16 weights into `~/.lipsync-rs/models`
+//! on first run, auto-discovers a local `voxcpm` daemon, and opens your browser automatically.
 
 #![forbid(unsafe_code)]
 
+mod daemon;
+
 use std::{
     io::{self, Write},
+    net::SocketAddr,
     num::NonZeroU32,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use lipsync_rs_core::{
-    EngineKind, EnhanceMode, GuidanceSchedule, MaskMode, OutputSpec, PipLayout,
+    AvatarManifest, EngineKind, EnhanceMode, GuidanceSchedule, MaskMode, OutputSpec, PipLayout,
     ReferenceFramePolicy, RenderConfig, SamplerKind, VideoCodec,
 };
 use lipsync_rs_engine::{LipSyncEngine, ModelPaths, PrepareAvatarOptions};
 use lipsync_rs_loader::{inspect_safetensors_header, repo_spec_for, resolve_repo_files};
 use lipsync_rs_runtime::{NaxPolicy, RuntimeSession};
+use lipsync_rs_studio::{
+    DEFAULT_STUDIO_BIND, StudioServerConfig, default_data_dir, run_studio,
+    voxcpm::{VoxCpmTtsInput, discover_voxcpm_url, synthesize_wav},
+};
 use lipsync_rs_vae::AutoencoderKl;
 use lipsync_rs_video::prepare_avatar;
+use tracing::info;
 use tracing_subscriber::EnvFilter;
+
+use crate::daemon::{DaemonAction, run_daemon_action};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "lipsync",
     version,
-    about = "Apple Silicon local lip-sync digital human engine (MuseTalk 1.5 + LatentSync 1.6)"
+    about = "Apple Silicon local lip-sync digital human CLI & embedded Studio (run `lipsync` to \
+             launch Studio)"
 )]
 struct Cli {
-    /// Emit machine-readable JSON output.
+    /// Emit machine-readable JSON output where supported.
     #[arg(long, global = true)]
     json: bool,
-
+    /// Local data root for avatars, models, and clips (defaults to `~/.lipsync-rs`).
+    #[arg(long, global = true, env = "LIPSYNC_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+    /// Subcommand to execute (defaults to `studio` when omitted).
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -49,29 +68,6 @@ impl From<CliEngine> for EngineKind {
         match value {
             CliEngine::Musetalk => Self::MuseTalkV15,
             CliEngine::Latentsync => Self::LatentSyncV16,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum CliCodec {
-    /// H.264 hardware VideoToolbox (`.mp4`, opaque).
-    H264,
-    /// HEVC hardware VideoToolbox (`.mp4`, opaque).
-    Hevc,
-    /// HEVC with Alpha hardware VideoToolbox (`.mov`, transparent PiP).
-    HevcAlpha,
-    /// Apple ProRes 4444 with Alpha (`.mov`, editing master).
-    Prores4444,
-}
-
-impl From<CliCodec> for VideoCodec {
-    fn from(value: CliCodec) -> Self {
-        match value {
-            CliCodec::H264 => Self::H264,
-            CliCodec::Hevc => Self::Hevc,
-            CliCodec::HevcAlpha => Self::HevcAlpha,
-            CliCodec::Prores4444 => Self::ProRes4444,
         }
     }
 }
@@ -111,12 +107,35 @@ impl From<CliRefPolicy> for ReferenceFramePolicy {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliCodec {
+    /// H.264 hardware VideoToolbox (`.mp4`, opaque).
+    H264,
+    /// HEVC hardware VideoToolbox (`.mp4`, opaque).
+    Hevc,
+    /// HEVC with Alpha hardware VideoToolbox (`.mov`, transparent PiP).
+    HevcAlpha,
+    /// Apple ProRes 4444 with Alpha (`.mov`, editing master).
+    Prores4444,
+}
+
+impl From<CliCodec> for VideoCodec {
+    fn from(value: CliCodec) -> Self {
+        match value {
+            CliCodec::H264 => Self::H264,
+            CliCodec::Hevc => Self::Hevc,
+            CliCodec::HevcAlpha => Self::HevcAlpha,
+            CliCodec::Prores4444 => Self::ProRes4444,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliPreset {
-    /// Standard engine default.
-    Default,
     /// Calm technical-narration preset: compact mouth mask (preserves HD chin), damped lips
-    /// (`0.72`), 3-frame temporal smoothing (`0.18`), PiP head stabilization (`0.80`), crisp CAS.
+    /// (`0.72`), 3-frame temporal smoothing (`0.18`), fixed desk-camera PiP, crisp CAS.
     TechTalk,
+    /// Standard full-range engine default.
+    Default,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -139,46 +158,73 @@ impl From<CliMaskMode> for MaskMode {
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Command {
+    /// Launch the embedded bilingual Lipsync Studio WebUI & HTTP API (default when no subcommand is
+    /// given).
+    #[command(visible_alias = "serve")]
+    Studio {
+        /// Bind address for the Studio WebUI & HTTP API.
+        #[arg(long, default_value = DEFAULT_STUDIO_BIND)]
+        bind: SocketAddr,
+        /// Models directory (defaults to `~/.lipsync-rs/models`; auto-downloads MuseTalk on first
+        /// run).
+        #[arg(long, env = "LIPSYNC_MODELS_DIR")]
+        models_dir: Option<PathBuf>,
+        /// Local `voxcpm-rs` daemon URL (auto-discovers `~/.voxcpm/daemon.json`).
+        #[arg(long, env = "VOXCPM_URL")]
+        voxcpm_url: Option<String>,
+        /// Seconds of inactivity before unloading U-Net weights from unified GPU memory.
+        #[arg(long, default_value_t = 1800)]
+        idle_timeout_secs: u64,
+        /// Do not automatically open the browser on startup.
+        #[arg(long)]
+        no_open: bool,
+        /// Disable automatic first-run download of MuseTalk 1.5 FP16 weights.
+        #[arg(long)]
+        no_auto_download: bool,
+        /// Fail startup if an M5+ host lacks NAX kernels in `mlx.metallib`.
+        #[arg(long)]
+        require_nax: bool,
+    },
+    /// Manage the background Lipsync Studio & API daemon (`start`, `stop`, `status`, `logs`).
+    Daemon {
+        /// Daemon lifecycle action.
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+    /// List prepared `.avatar` snapshots stored in your local Studio library.
+    Avatars,
     /// Verify Apple Silicon GPU, M5 NAX metallib availability, and unified memory limits.
     Doctor {
-        /// Fail with non-zero exit if an M5+ host lacks NAX kernels in mlx.metallib.
+        /// Fail with non-zero exit if an M5+ host lacks NAX kernels in `mlx.metallib`.
         #[arg(long)]
         require_nax: bool,
         /// Optional MLX wired GPU memory limit in GiB.
         #[arg(long)]
         wired_limit_gib: Option<usize>,
     },
-    /// Inspect a `.safetensors` checkpoint header without loading tensor payloads into RAM.
-    InspectWeights {
-        /// Path to a `.safetensors` file.
-        path: PathBuf,
-    },
-    /// Display Hugging Face repository manifest, pruned training files, and license notice.
-    ModelInfo {
-        /// Target engine (`musetalk` or `latentsync`).
-        #[arg(value_enum)]
-        engine: CliEngine,
-    },
-    /// Download pruned inference weights from Hugging Face into the local HF cache.
+    /// Download pruned inference weights from Hugging Face into `~/.lipsync-rs/models`.
     Download {
-        /// Target engine (`musetalk` or `latentsync`).
-        #[arg(value_enum)]
+        /// Target engine (`musetalk` or `latentsync`; defaults to `musetalk`).
+        #[arg(value_enum, default_value_t = CliEngine::Musetalk)]
         engine: CliEngine,
+        /// Destination models directory (defaults to `~/.lipsync-rs/models`).
+        #[arg(long, env = "LIPSYNC_MODELS_DIR")]
+        models_dir: Option<PathBuf>,
     },
-    /// Offline Core ML face tracking & streaming VAE pre-encoding into a portable `.avatar` dir.
+    /// Prepare a reusable `.avatar` snapshot from a 10-15s talking-head video (Core ML + VAE).
     Prepare {
         /// Input talking-head source video (`.mp4` or `.mov`).
         video: PathBuf,
-        /// Output `.avatar` snapshot directory.
+        /// Output `.avatar` directory (defaults to `~/.lipsync-rs/avatars/<video-stem>`).
         #[arg(long)]
-        out: PathBuf,
+        out: Option<PathBuf>,
         /// Human-readable avatar identifier (defaults to video file stem).
         #[arg(long)]
         name: Option<String>,
-        /// Unified models directory containing `musetalk-1.5-fp16/vae.safetensors`.
-        #[arg(long)]
+        /// Models directory (defaults to `~/.lipsync-rs/models`).
+        #[arg(long, env = "LIPSYNC_MODELS_DIR")]
         models_dir: Option<PathBuf>,
-        /// Direct path to `vae.safetensors` or `vae_mlx.safetensors`.
+        /// Direct override path to `vae.safetensors`.
         #[arg(long)]
         vae: Option<PathBuf>,
         /// Pre-encode only 256x256 MuseTalk latents.
@@ -190,27 +236,39 @@ enum Command {
         /// Optional cap on source frames to prepare.
         #[arg(long)]
         max_frames: Option<usize>,
-        /// Remove blue-violet anti-blue-light screen reflection from eyeglasses.
+        /// Disable automatic blue-light eyeglasses glare removal (enabled by default).
         #[arg(long)]
-        deglare_glasses: bool,
+        no_deglare_glasses: bool,
     },
-    /// Render a lip-synced video (full-frame or transparent PiP) from an `.avatar` + WAV audio.
+    /// Render a lip-synced video from an `.avatar` + WAV audio (or live `--text` via local VoxCPM).
     Render {
-        /// Prepared `.avatar` directory.
+        /// Prepared `.avatar` directory path OR short avatar name inside `~/.lipsync-rs/avatars/`.
         #[arg(long)]
         avatar: PathBuf,
-        /// Narration WAV file (16 kHz / 24 kHz / 48 kHz supported).
+        /// Narration WAV file (16/24/48 kHz). Optional when `--text` is provided.
         #[arg(long)]
-        audio: PathBuf,
-        /// Output video file path (`.mp4` or `.mov`).
+        audio: Option<PathBuf>,
+        /// Synthesize narration text directly via local `voxcpm-rs` before rendering.
         #[arg(long)]
-        out: PathBuf,
+        text: Option<String>,
+        /// Cloned voice name on local `voxcpm-rs` (used with `--text`).
+        #[arg(long)]
+        voice: Option<String>,
+        /// Speaking rate for local `voxcpm-rs` (`0.5..=2.0`, default `1.0`).
+        #[arg(long)]
+        speed: Option<f32>,
+        /// Optional override for local `voxcpm-rs` base URL.
+        #[arg(long, env = "VOXCPM_URL")]
+        voxcpm_url: Option<String>,
+        /// Output video path (defaults to `./<avatar>_lipsync.<ext>`).
+        #[arg(long)]
+        out: Option<PathBuf>,
         /// Target lip-sync engine (`musetalk` or `latentsync`).
         #[arg(long, value_enum, default_value_t = CliEngine::Musetalk)]
         engine: CliEngine,
-        /// Unified models directory containing `musetalk-1.5-fp16/` and/or `latentsync-1.6/`.
-        #[arg(long)]
-        models_dir: PathBuf,
+        /// Models directory (defaults to `~/.lipsync-rs/models`).
+        #[arg(long, env = "LIPSYNC_MODELS_DIR")]
+        models_dir: Option<PathBuf>,
         /// Optional override for `vae.safetensors`.
         #[arg(long)]
         vae: Option<PathBuf>,
@@ -223,41 +281,42 @@ enum Command {
         /// Optional override for LatentSync `latentsync_unet_mlx.safetensors`.
         #[arg(long)]
         latentsync_unet: Option<PathBuf>,
-        /// Optional override for Core ML GFPGAN 512px enhancer (`GFPGAN.mlmodelc` / `.mlpackage`).
+        /// Optional override for GFPGAN 512px enhancer (`gfpgan_v1.4_mlx.safetensors` or
+        /// `.mlmodelc`).
         #[arg(long)]
         gfpgan_model: Option<PathBuf>,
-        /// High-level style preset (`default` or `tech-talk`).
-        #[arg(long, value_enum, default_value_t = CliPreset::Default)]
+        /// High-level style preset (`tech-talk` or `default`).
+        #[arg(long, value_enum, default_value_t = CliPreset::TechTalk)]
         preset: CliPreset,
-        /// Lower-face blend mask (`full` or `compact` mouth-focused preserving HD chin).
+        /// Lower-face blend mask (`full` or `compact`).
         #[arg(long, value_enum)]
         mask_mode: Option<CliMaskMode>,
-        /// Lip-motion amplitude scaling (`0.0..=1.0`; e.g., `0.72` for calm narration).
+        /// Lip-motion amplitude scaling (`0.0..=1.0`).
         #[arg(long)]
         lip_intensity: Option<f32>,
-        /// 3-frame temporal smoothing on audio conditioning (`0.0..=0.45`; e.g., `0.18`).
+        /// 3-frame temporal smoothing on audio conditioning (`0.0..=0.45`).
         #[arg(long)]
         temporal_smooth: Option<f32>,
-        /// PiP damped head stabilization (`0.0..=1.0`; e.g., `0.80` removes 80% head tilt/sway).
+        /// PiP damped head stabilization (`0.0..=1.0`).
         #[arg(long)]
         stabilize: Option<f32>,
-        /// Enable native MLX BF16 (or Core ML fallback) GFPGAN 512px face restoration on MuseTalk
-        /// output.
+        /// Enable native MLX BF16 (or Core ML fallback) GFPGAN 512px face restoration on MuseTalk.
         #[arg(long)]
         gfpgan: bool,
         /// GFPGAN blend weight (`0.0..=1.0`, default `0.85`).
         #[arg(long, default_value_t = 0.85)]
         gfpgan_blend: f32,
-        /// PiP framing: `full`, `circle:<diameter>`, or `rounded:<W>x<H>:<radius>`.
-        #[arg(long, default_value = "full")]
-        pip: String,
-        /// Hardware VideoToolbox output codec.
+        /// PiP framing: `full`, `circle:<diameter>`, or `rounded:<W>x<H>:<radius>`
+        /// (defaults to `circle:320` for MuseTalk, `full` for LatentSync).
+        #[arg(long)]
+        pip: Option<String>,
+        /// Hardware VideoToolbox output codec (`hevc-alpha` for PiP, `h264` for full-frame).
         #[arg(long, value_enum)]
         codec: Option<CliCodec>,
         /// Denoising steps for LatentSync (`4..=50`, default `10`).
         #[arg(long)]
         steps: Option<u32>,
-        /// Fixed CFG scale for LatentSync (`1.0..=4.0`, default `1.0`).
+        /// Fixed CFG scale for LatentSync (`1.0..=4.0`).
         #[arg(long)]
         cfg: Option<f32>,
         /// Dynamic CFG schedule `EARLY:LATE:EARLY_STEPS` (e.g. `2.5:1.0:7`).
@@ -272,8 +331,7 @@ enum Command {
         /// DeepCache feature reuse interval for LatentSync (`0` or `1` disables; default `3`).
         #[arg(long)]
         deepcache_interval: Option<u32>,
-        /// Luma CAS sharpening strength (`0.0..=1.0`; `0.7` default for MuseTalk, `0.0` for
-        /// LatentSync).
+        /// Luma CAS sharpening strength (`0.0..=1.0`).
         #[arg(long)]
         cas: Option<f32>,
         /// Deterministic RNG seed for diffusion noise.
@@ -282,6 +340,17 @@ enum Command {
         /// Require M5 NAX kernels in `mlx.metallib`.
         #[arg(long)]
         require_nax: bool,
+    },
+    /// Inspect a `.safetensors` checkpoint header without loading tensor payloads into RAM.
+    InspectWeights {
+        /// Path to a `.safetensors` file.
+        path: PathBuf,
+    },
+    /// Display Hugging Face repository manifest, pruned training files, and license notice.
+    ModelInfo {
+        /// Target engine (`musetalk` or `latentsync`).
+        #[arg(value_enum, default_value_t = CliEngine::Musetalk)]
+        engine: CliEngine,
     },
 }
 
@@ -324,7 +393,7 @@ fn parse_pip_layout(spec: &str) -> Result<PipLayout> {
 fn parse_dynamic_cfg(spec: &str) -> Result<GuidanceSchedule> {
     let parts: Vec<&str> = spec.split(':').collect();
     if parts.len() != 3 {
-        bail!("expected --dynamic-cfg EARLY:LATE:EARLY_STEPS (e.g. `1.5:1.0:4`), got `{spec}`");
+        bail!("expected --dynamic-cfg EARLY:LATE:EARLY_STEPS (e.g. `2.5:1.0:7`), got `{spec}`");
     }
     let early_scale: f32 = parts[0].parse().context("invalid early CFG scale")?;
     let late_scale: f32 = parts[1].parse().context("invalid late CFG scale")?;
@@ -336,24 +405,179 @@ fn parse_dynamic_cfg(spec: &str) -> Result<GuidanceSchedule> {
     })
 }
 
-fn resolve_vae_path(models_dir: Option<&Path>, vae: Option<&Path>) -> Result<PathBuf> {
-    if let Some(p) = vae {
-        return Ok(p.to_path_buf());
+/// Ensures `models_dir/musetalk-1.5-fp16/` has `vae.safetensors`, `whisper_encoder.safetensors`,
+/// and `unet.safetensors`, automatically fetching from Hugging Face when missing.
+async fn ensure_musetalk_weights(models_dir: &Path, auto_download: bool) -> Result<()> {
+    let paths = ModelPaths::discover(models_dir);
+    let has_vae = tokio::fs::try_exists(&paths.vae_safetensors)
+        .await
+        .unwrap_or(false);
+    let has_whisper = tokio::fs::try_exists(&paths.whisper_safetensors)
+        .await
+        .unwrap_or(false);
+    let has_unet = paths.musetalk_unet.as_ref().is_some_and(|p| p.exists());
+
+    if has_vae && has_whisper && has_unet {
+        return Ok(());
     }
-    if let Some(dir) = models_dir {
-        return Ok(ModelPaths::discover(dir).vae_safetensors);
+    if !auto_download {
+        bail!(
+            "models not found in {}; run `lipsync download` or pass `--models-dir <dir>`",
+            models_dir.display()
+        );
     }
-    bail!("specify either --vae <path> or --models-dir <dir>")
+
+    info!(
+        dir = %models_dir.display(),
+        "first-run setup: downloading MuseTalk 1.5 FP16 weights from Hugging Face (mlx-community/MuseTalk-1.5-fp16)…"
+    );
+    install_hf_weights_into(EngineKind::MuseTalkV15, models_dir).await?;
+    Ok(())
 }
 
-fn main() -> Result<()> {
+/// Downloads pruned weights from Hugging Face and links/copies them into `models_dir/<subdir>`.
+async fn install_hf_weights_into(
+    engine: EngineKind,
+    models_dir: &Path,
+) -> Result<std::collections::BTreeMap<String, PathBuf>> {
+    let files = tokio::task::spawn_blocking(move || resolve_repo_files(engine))
+        .await
+        .context("download worker panicked")?
+        .context("failed to download pruned model weights from Hugging Face")?;
+
+    let subdir = match engine {
+        EngineKind::MuseTalkV15 => models_dir.join("musetalk-1.5-fp16"),
+        EngineKind::LatentSyncV16 => models_dir.join("latentsync-1.6"),
+    };
+    tokio::fs::create_dir_all(&subdir).await?;
+
+    for (rel_name, cached_path) in &files {
+        let dest = subdir.join(rel_name);
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            if tokio::fs::symlink(cached_path, &dest).await.is_err() {
+                tokio::fs::copy(cached_path, &dest).await?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::fs::copy(cached_path, &dest).await?;
+        }
+    }
+    Ok(files)
+}
+
+/// Resolves `--avatar <path-or-name>`: uses the direct path if it exists, otherwise checks
+/// `<data_dir>/avatars/<name>`.
+async fn resolve_avatar_path(raw: &Path, data_dir: &Path) -> Result<PathBuf> {
+    if tokio::fs::try_exists(raw).await.unwrap_or(false) {
+        return Ok(raw.to_path_buf());
+    }
+    let in_store = data_dir.join("avatars").join(raw);
+    if tokio::fs::try_exists(&in_store).await.unwrap_or(false) {
+        return Ok(in_store);
+    }
+    bail!(
+        "avatar `{}` not found (checked direct path and {}); run `lipsync avatars` to list local \
+         avatars",
+        raw.display(),
+        in_store.display()
+    )
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let cli = Cli::parse();
-    let mut out = io::stdout().lock();
+    let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
 
-    match cli.command {
+    let command = cli.command.unwrap_or(Command::Studio {
+        bind: DEFAULT_STUDIO_BIND
+            .parse()
+            .context("invalid default studio bind")?,
+        models_dir: None,
+        voxcpm_url: None,
+        idle_timeout_secs: 1800,
+        no_open: false,
+        no_auto_download: false,
+        require_nax: false,
+    });
+
+    match command {
+        Command::Studio {
+            bind,
+            models_dir,
+            voxcpm_url,
+            idle_timeout_secs,
+            no_open,
+            no_auto_download,
+            require_nax,
+        } => {
+            let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
+            ensure_musetalk_weights(&resolved_models, !no_auto_download).await?;
+            let paths = ModelPaths::discover(&resolved_models);
+            let nax_policy = if require_nax {
+                NaxPolicy::Require
+            } else {
+                NaxPolicy::Warn
+            };
+            run_studio(StudioServerConfig {
+                paths,
+                data_dir,
+                bind,
+                voxcpm_url,
+                idle_timeout: Duration::from_secs(idle_timeout_secs),
+                nax_policy,
+                open_browser: !no_open,
+            })
+            .await?;
+        }
+        Command::Daemon { action } => {
+            run_daemon_action(action, &data_dir, cli.json).await?;
+        }
+        Command::Avatars => {
+            let avatars_dir = data_dir.join("avatars");
+            let mut found = Vec::new();
+            if let Ok(mut rd) = tokio::fs::read_dir(&avatars_dir).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let manifest_path = entry.path().join("manifest.json");
+                    if let Ok(raw) = tokio::fs::read_to_string(&manifest_path).await
+                        && let Ok(m) = serde_json::from_str::<AvatarManifest>(&raw)
+                    {
+                        found.push((entry.file_name().to_string_lossy().into_owned(), m));
+                    }
+                }
+            }
+            let mut out = io::stdout().lock();
+            if cli.json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?;
+            } else if found.is_empty() {
+                writeln!(
+                    out,
+                    "No avatars in {}. Run `lipsync` to record one in Studio, or `lipsync prepare \
+                     <video.mov>`.",
+                    avatars_dir.display()
+                )?;
+            } else {
+                writeln!(out, "Local avatars ({}):", avatars_dir.display())?;
+                for (id, m) in found {
+                    let dur = f64::from(m.frame_count.get()) / f64::from(m.fps.get());
+                    writeln!(
+                        out,
+                        "  {id:<20} {}x{} @ {}fps ({dur:.1}s)  256={}  512={}",
+                        m.width, m.height, m.fps, m.has_latents_256, m.has_latents_512
+                    )?;
+                }
+            }
+        }
         Command::Doctor {
             require_nax,
             wired_limit_gib,
@@ -366,11 +590,12 @@ fn main() -> Result<()> {
             let session = RuntimeSession::initialize(policy, wired_limit_gib, None)
                 .context("failed to initialize Apple Silicon MLX runtime")?;
             let report = session.report();
+            let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(report)?)?;
             } else {
                 let mem_gib = report.hardware.unified_memory_bytes / (1024 * 1024 * 1024);
-                writeln!(out, "lipsync-rs doctor (clade:RFC-87)")?;
+                writeln!(out, "lipsync doctor (v{})", lipsync_rs_core::VERSION)?;
                 writeln!(out, "  Chip            : {}", report.hardware.chip_brand)?;
                 writeln!(out, "  Unified Memory  : {mem_gib} GiB")?;
                 writeln!(out, "  GPU Generation  : {:?}", report.hardware.gpu_gen)?;
@@ -385,11 +610,13 @@ fn main() -> Result<()> {
                     "  MLX Memory Limit: {} MiB",
                     report.memory.memory_limit_bytes / (1024 * 1024)
                 )?;
+                writeln!(out, "  Data Directory  : {}", data_dir.display())?;
             }
         }
         Command::InspectWeights { path } => {
             let summary = inspect_safetensors_header(&path)
                 .with_context(|| format!("failed to inspect {}", path.display()))?;
+            let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)?;
             } else {
@@ -414,6 +641,7 @@ fn main() -> Result<()> {
         }
         Command::ModelInfo { engine } => {
             let spec = repo_spec_for(engine.into());
+            let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&spec)?)?;
             } else {
@@ -433,13 +661,19 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Command::Download { engine } => {
-            let files = resolve_repo_files(engine.into())
-                .context("failed to download pruned model weights from Hugging Face")?;
+        Command::Download { engine, models_dir } => {
+            let target_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
+            let files = install_hf_weights_into(engine.into(), &target_models).await?;
+            let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&files)?)?;
             } else {
-                writeln!(out, "Downloaded {} files:", files.len())?;
+                writeln!(
+                    out,
+                    "Installed {} model files into {}:",
+                    files.len(),
+                    target_models.display()
+                )?;
                 for (name, path) in files {
                     writeln!(out, "  {name} -> {}", path.display())?;
                 }
@@ -447,16 +681,21 @@ fn main() -> Result<()> {
         }
         Command::Prepare {
             video,
-            out: avatar_dir,
+            out: avatar_dir_opt,
             name,
             models_dir,
             vae,
             only_256,
             only_512,
             max_frames,
-            deglare_glasses,
+            no_deglare_glasses,
         } => {
-            let vae_path = resolve_vae_path(models_dir.as_deref(), vae.as_deref())?;
+            let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
+            if vae.is_none() {
+                ensure_musetalk_weights(&resolved_models, true).await?;
+            }
+            let vae_path =
+                vae.unwrap_or_else(|| ModelPaths::discover(&resolved_models).vae_safetensors);
             let avatar_name = name.unwrap_or_else(|| {
                 video
                     .file_stem()
@@ -464,6 +703,9 @@ fn main() -> Result<()> {
                     .unwrap_or("avatar")
                     .to_owned()
             });
+            let avatar_dir =
+                avatar_dir_opt.unwrap_or_else(|| data_dir.join("avatars").join(&avatar_name));
+
             let _session = RuntimeSession::initialize(NaxPolicy::Warn, None, None)?;
             let vae_model = AutoencoderKl::from_safetensors(&vae_path)
                 .with_context(|| format!("failed to load VAE from {}", vae_path.display()))?;
@@ -472,10 +714,11 @@ fn main() -> Result<()> {
             opts.encode_256 = !only_512;
             opts.encode_512 = !only_256;
             opts.max_frames = max_frames;
-            opts.deglare_glasses = deglare_glasses;
+            opts.deglare_glasses = !no_deglare_glasses;
 
             let manifest = prepare_avatar(&video, &avatar_dir, &vae_model, &opts)
                 .with_context(|| format!("failed to prepare avatar from {}", video.display()))?;
+            let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&manifest)?)?;
             } else {
@@ -497,7 +740,11 @@ fn main() -> Result<()> {
         Command::Render {
             avatar,
             audio,
-            out: output_video,
+            text,
+            voice,
+            speed,
+            voxcpm_url,
+            out: output_video_opt,
             engine: cli_engine,
             models_dir,
             vae,
@@ -524,7 +771,46 @@ fn main() -> Result<()> {
             seed,
             require_nax,
         } => {
-            let mut paths = ModelPaths::discover(&models_dir);
+            let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
+            if vae.is_none() && whisper.is_none() {
+                ensure_musetalk_weights(&resolved_models, true).await?;
+            }
+            let avatar_path = resolve_avatar_path(&avatar, &data_dir).await?;
+
+            // Resolve audio: either direct WAV or inline VoxCPM TTS synthesis.
+            let (audio_wav, temp_tts_path) = if let Some(wav_path) = audio {
+                (wav_path, None)
+            } else if let Some(script_text) = text {
+                let base_url = discover_voxcpm_url(voxcpm_url.as_deref()).await;
+                info!(url = %base_url, "synthesizing narration via local voxcpm-rs…");
+                let client = reqwest::Client::new();
+                let synth = synthesize_wav(
+                    &client,
+                    &base_url,
+                    &VoxCpmTtsInput {
+                        url: Some(base_url.clone()),
+                        text: script_text,
+                        voice,
+                        preset: None,
+                        instruct: None,
+                        speed,
+                        cfg: None,
+                        steps: None,
+                        seed: None,
+                    },
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+                let tmp_dir = data_dir.join("audio");
+                tokio::fs::create_dir_all(&tmp_dir).await?;
+                let tmp_wav = tmp_dir.join(format!("cli_tts_{}.wav", std::process::id()));
+                tokio::fs::write(&tmp_wav, &synth.wav_bytes).await?;
+                (tmp_wav.clone(), Some(tmp_wav))
+            } else {
+                bail!("provide either `--audio <wav>` or `--text \"...\"` (for local VoxCPM TTS)");
+            };
+
+            let mut paths = ModelPaths::discover(&resolved_models);
             if let Some(p) = vae {
                 paths.vae_safetensors = p;
             }
@@ -545,7 +831,12 @@ fn main() -> Result<()> {
                 }
             }
 
-            let layout = parse_pip_layout(&pip)?;
+            let engine_kind: EngineKind = cli_engine.into();
+            let pip_spec = pip.unwrap_or_else(|| match engine_kind {
+                EngineKind::MuseTalkV15 => "circle:320".to_owned(),
+                EngineKind::LatentSyncV16 => "full".to_owned(),
+            });
+            let layout = parse_pip_layout(&pip_spec)?;
             let resolved_codec = match codec {
                 Some(c) => c.into(),
                 None if !matches!(layout, PipLayout::FullFrame) => VideoCodec::HevcAlpha,
@@ -553,20 +844,23 @@ fn main() -> Result<()> {
             };
             let output_spec = OutputSpec::new(layout, resolved_codec);
 
-            let engine_kind: EngineKind = cli_engine.into();
+            let output_video = output_video_opt.unwrap_or_else(|| {
+                let stem = avatar_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("avatar");
+                PathBuf::from(format!(
+                    "{stem}_lipsync.{}",
+                    resolved_codec.default_extension()
+                ))
+            });
+
             let mut render_cfg = match (engine_kind, preset) {
                 (EngineKind::MuseTalkV15, CliPreset::TechTalk) => {
                     RenderConfig::musetalk_tech_talk()
                 }
                 (EngineKind::MuseTalkV15, CliPreset::Default) => RenderConfig::musetalk_default(),
-                (EngineKind::LatentSyncV16, CliPreset::TechTalk) => {
-                    // LatentSync 1.6 already produces natural restrained lip motion at full audio
-                    // conditioning with Dynamic CFG; keep fixed desk-camera PiP (stabilize = 0.0).
-                    RenderConfig::latentsync_default()
-                }
-                (EngineKind::LatentSyncV16, CliPreset::Default) => {
-                    RenderConfig::latentsync_default()
-                }
+                (EngineKind::LatentSyncV16, _) => RenderConfig::latentsync_default(),
             };
             render_cfg.seed = seed;
             if let Some(mm) = mask_mode {
@@ -617,8 +911,18 @@ fn main() -> Result<()> {
                 NaxPolicy::Warn
             };
             let mut engine = LipSyncEngine::new(paths, policy)?;
-            let stats = engine.render(&avatar, &audio, &output_video, &render_cfg, &output_spec)?;
+            let stats = engine.render(
+                &avatar_path,
+                &audio_wav,
+                &output_video,
+                &render_cfg,
+                &output_spec,
+            )?;
+            if let Some(tmp) = temp_tts_path {
+                let _ = tokio::fs::remove_file(tmp).await;
+            }
 
+            let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&stats)?)?;
             } else {

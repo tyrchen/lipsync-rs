@@ -49,6 +49,7 @@ lipsync-rs-latentsync = { version = "0.1.0", path = "crates/latentsync" }
 lipsync-rs-loader = { version = "0.1.0", path = "crates/loader" }
 lipsync-rs-musetalk = { version = "0.1.0", path = "crates/musetalk" }
 lipsync-rs-runtime = { version = "0.1.0", path = "crates/runtime" }
+lipsync-rs-studio = { version = "0.1.0", path = "crates/studio" }
 lipsync-rs-vae = { version = "0.1.0", path = "crates/vae" }
 lipsync-rs-video = { version = "0.1.0", path = "crates/video" }
 

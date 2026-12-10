@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>lipsync-rs — Apple Silicon 本地数字人口型与 Studio 引擎</title>
+  <meta name="description" content="Pure-Rust Apple Silicon local lip-sync digital human CLI & embedded Studio WebUI. MuseTalk 1.5 (18.8 fps), MLX BF16 GFPGAN (10.1 fps), LatentSync 1.6 DeepCache, transparent HEVC-Alpha PiP, and native VoxCPM voice-clone bridge." />
+  <style>
+    :root {
+      --bg: #faf8f5;
+      --bg-subtle: #f3efe8;
+      --surface: #ffffff;
+      --ink: #181715;
+      --muted: #5c5750;
+      --border: #e6dfd4;
+      --accent: #c85a32;
+      --accent-dark: #a64623;
+      --accent-soft: #faeae3;
+      --teal: #1d6f63;
+      --teal-soft: #e4f3f0;
+      --code-bg: #1e1c1a;
+      --code-ink: #f4efe8;
+      --shadow-sm: 0 2px 8px rgba(24, 23, 21, 0.05);
+      --shadow-md: 0 12px 32px rgba(24, 23, 21, 0.08);
+      --radius: 16px;
+      --radius-sm: 10px;
+      --serif: "Iowan Old Style", "New York", "Songti SC", Georgia, serif;
+      --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans); background: var(--bg); color: var(--ink);
+      line-height: 1.65; -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+
+    /* Header */
+    header {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(250, 248, 245, 0.88);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; height: 64px;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; color: var(--ink); font-weight: 700; font-size: 17px; }
+    .brand:hover { text-decoration: none; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: var(--accent); color: #fffaf6;
+      display: grid; place-items: center; font-family: var(--serif); font-size: 15px;
+    }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 14px; font-weight: 600; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--ink); text-decoration: none; }
+    .lang-pill {
+      display: inline-flex; background: var(--bg-subtle); padding: 3px;
+      border-radius: 999px; border: 1px solid var(--border);
+    }
+    .lang-pill button {
+      border: none; background: transparent; color: var(--muted);
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .lang-pill button.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+    /* Hero */
+    .hero { padding: 64px 0 48px; text-align: center; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 14px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent-dark);
+      font-size: 12.5px; font-weight: 700; margin-bottom: 20px;
+    }
+    h1 {
+      font-family: var(--serif); font-size: clamp(32px, 5vw, 52px);
+      line-height: 1.16; letter-spacing: -0.02em; margin-bottom: 18px;
+    }
+    .hero-sub {
+      max-width: 720px; margin: 0 auto 30px; font-size: 17px; color: var(--muted);
+    }
+
+    /* Install Box */
+    .install-card {
+      max-width: 780px; margin: 0 auto 24px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px 22px;
+      box-shadow: var(--shadow-md); text-align: left;
+    }
+    .install-label {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12.5px; font-weight: 700; color: var(--muted); margin-bottom: 10px;
+    }
+    .cmd-box {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: var(--code-bg); color: var(--code-ink);
+      padding: 14px 16px; border-radius: var(--radius-sm);
+      font-family: var(--mono); font-size: 13.5px; overflow-x: auto;
+    }
+    .copy-btn {
+      border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08);
+      color: #fff; padding: 6px 12px; border-radius: 7px; font-size: 12px;
+      font-weight: 600; cursor: pointer; white-space: nowrap; font-family: var(--sans);
+    }
+    .copy-btn:hover { background: rgba(255,255,255,0.18); }
+    .cta-row {
+      display: flex; flex-wrap: wrap; gap: 12px; justify-content: center;
+      margin-top: 20px; align-items: center;
+    }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 11px 20px; border-radius: 10px; font-weight: 600; font-size: 14.5px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+      cursor: pointer; transition: all 0.15s;
+    }
+    .btn:hover { text-decoration: none; border-color: #cfc6b8; background: var(--bg-subtle); }
+    .btn-primary {
+      background: var(--accent); border-color: var(--accent); color: #fffaf6;
+      box-shadow: 0 4px 14px rgba(200, 90, 50, 0.28);
+    }
+    .btn-primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); color: #fff; }
+
+    /* Stats */
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+      margin: 36px 0 48px;
+    }
+    @media (max-width: 820px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+    .stat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow-sm);
+    }
+    .stat-num { font-family: var(--serif); font-size: 28px; font-weight: 700; color: var(--accent); line-height: 1.2; }
+    .stat-label { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+    /* Sections */
+    section { padding: 36px 0; }
+    h2 {
+      font-family: var(--serif); font-size: 28px; margin-bottom: 10px;
+      letter-spacing: -0.01em;
+    }
+    .sec-lead { color: var(--muted); margin-bottom: 24px; max-width: 700px; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    @media (max-width: 860px) { .grid-3 { grid-template-columns: 1fr; } }
+    .feat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 22px; box-shadow: var(--shadow-sm);
+    }
+    .feat h3 { font-size: 16.5px; margin-bottom: 8px; }
+    .feat p { font-size: 14px; color: var(--muted); }
+    .badge {
+      display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700;
+      padding: 2px 9px; border-radius: 999px; margin-bottom: 10px;
+      background: var(--teal-soft); color: var(--teal);
+    }
+
+    /* Table */
+    .table-wrap {
+      overflow-x: auto; background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow-sm);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 13px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { background: var(--bg-subtle); font-weight: 700; font-size: 12.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--mono); font-size: 13px; }
+
+    pre.code {
+      background: var(--code-bg); color: var(--code-ink);
+      padding: 18px 20px; border-radius: var(--radius);
+      font-family: var(--mono); font-size: 13px; overflow-x: auto; line-height: 1.7;
+    }
+    .release-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px 22px; margin-bottom: 14px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    footer {
+      margin-top: 48px; padding: 28px 0 48px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 13.5px;
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    }
+  </style>
+</head>
+<body>
+<header>
+  <div class="container nav">
+    <a class="brand" href="#">
+      <span class="logo">LS</span>
+      <span>lipsync-rs</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#features" data-i18n="navFeatures">核心特性</a>
+      <a href="#benchmarks" data-i18n="navBench">实测性能</a>
+      <a href="#usage" data-i18n="navUsage">一条命令上手</a>
+      <a href="#releases" data-i18n="navDownloads">版本下载</a>
+      <a href="https://github.com/tyrchen/lipsync-rs" target="_blank">GitHub</a>
+      <div class="lang-pill">
+        <button class="active" data-lang="zh" onclick="setLang('zh')">中文</button>
+        <button data-lang="en" onclick="setLang('en')">EN</button>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  <section class="hero">
+    <div class="kicker" data-i18n="kicker">Apple Silicon 原生 · Developer ID 签名 · 纯 Rust + Metal 4 NAX</div>
+    <h1 data-i18n="heroTitle">一条命令启动本地数字人 Studio</h1>
+    <p class="hero-sub" data-i18n="heroSub">
+      单二进制集成双语 WebUI、摄像头数字人录制、MuseTalk 1.5 + 原生 MLX BF16 GFPGAN 512px、LatentSync 1.6 DeepCache、透明 HEVC-Alpha 画中画，以及本地 VoxCPM 声音克隆联动。零 Python、零 PyTorch。
+    </p>
+
+    <div class="install-card">
+      <div class="install-label">
+        <span data-i18n="installLabel">一键安装（macOS Apple Silicon，含 SHA-256 与 Apple Developer ID 签名校验）</span>
+        <span class="mono" id="latestTagBadge">latest</span>
+      </div>
+      <div class="cmd-box">
+        <code id="installCmd">curl -fsSL https://tyrchen.github.io/lipsync-rs/install.sh | sh</code>
+        <button class="copy-btn" onclick="copyInstall()" id="copyBtn" data-i18n="btnCopy">复制命令</button>
+      </div>
+      <div style="margin-top:10px;font-size:13px;color:var(--muted);" data-i18n="installThen">
+        安装后直接运行 <code class="mono" style="color:var(--ink);font-weight:700;">lipsync</code> 即可自动拉取 MuseTalk 1.5 FP16 权重并在浏览器打开 Lipsync Studio（需先安装 <code class="mono">brew install ffmpeg</code>）。
+      </div>
+    </div>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" id="directDownloadBtn" href="https://github.com/tyrchen/lipsync-rs/releases/latest" data-i18n="btnDownloadTar">下载 Apple Silicon 签名包 (.tar.gz)</a>
+      <a class="btn" id="shaDownloadBtn" href="https://github.com/tyrchen/lipsync-rs/releases/latest">SHA-256</a>
+      <a class="btn" href="https://github.com/tyrchen/lipsync-rs" target="_blank">GitHub Repository</a>
+    </div>
+  </section>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-num">18.8 fps</div>
+      <div class="stat-label" data-i18n="stat1">MuseTalk 1.5 320px 透明 PiP（M5 Pro）</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">10.1 fps</div>
+      <div class="stat-label" data-i18n="stat2">MuseTalk + 原生 MLX GFPGAN 512px（快 Core ML 5.4×）</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">1.19 fps</div>
+      <div class="stat-label" data-i18n="stat3">LatentSync 1.6 10 步 DeepCache 720p</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">6.4 GiB</div>
+      <div class="stat-label" data-i18n="stat4">峰值统一显存（较 PyTorch MPS 降低 86%）</div>
+    </div>
+  </div>
+
+  <section id="features">
+    <h2 data-i18n="featTitle">为桌面出镜视频打造的全本地工作流</h2>
+    <p class="sec-lead" data-i18n="featLead">所有模型推理、人脸追踪、视频合成与编码均在你的 Mac 本地完成，保护隐私且无云端按分钟计费。</p>
+    <div class="grid-3">
+      <div class="feat">
+        <span class="badge">Embedded Studio</span>
+        <h3 data-i18n="f1t">内置双语 WebUI 与摄像头录制</h3>
+        <p data-i18n="f1d">运行一条 lipsync 即可打开本地 Studio：摄像头直录 10–15 秒说话视频（带构图参考框与眼镜去蓝光反光），一键构建可复用数字人库。</p>
+      </div>
+      <div class="feat">
+        <span class="badge">VoxCPM Bridge</span>
+        <h3 data-i18n="f2t">无缝联动本地 VoxCPM 声音克隆</h3>
+        <p data-i18n="f2d">自动发现本机 voxcpm 服务与你的克隆音色，输入台词文本即可「语音合成 → 驱动口型 → 输出透明画中画视频」一键完成。</p>
+      </div>
+      <div class="feat">
+        <span class="badge">Metal 4 NAX + VideoToolbox</span>
+        <h3 data-i18n="f3t">自定义 Metal Kernel 与透明 PiP</h3>
+        <p data-i18n="f3d">融合 32-group GroupNorm、2× 双线性核与单通道仿射贴回核，直出带 Alpha 透明通道的圆形/圆角 HEVC-Alpha 和 ProRes 4444 视频。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="benchmarks">
+    <h2 data-i18n="benchTitle">Apple M5 Pro 实测性能（6.40 秒 / 160 帧）</h2>
+    <p class="sec-lead" data-i18n="benchLead">包含音频编码、神经网络推理、GPU 合成与 VideoToolbox 硬件编码的完整端到端吞吐。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Pipeline</th>
+            <th>Resolution</th>
+            <th>Output</th>
+            <th>Warm Throughput</th>
+            <th>CLI Cold</th>
+            <th>Peak GPU</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>MuseTalk 1.5 V2</strong></td>
+            <td class="mono">256×256</td>
+            <td class="mono">320px HEVC-Alpha PiP</td>
+            <td class="mono"><strong>18.83 fps</strong> (8.5s)</td>
+            <td class="mono">17.11 fps (9.4s)</td>
+            <td class="mono">6.19 GiB</td>
+          </tr>
+          <tr>
+            <td><strong>MuseTalk 1.5 + MLX GFPGAN v1.4</strong></td>
+            <td class="mono">256→512px</td>
+            <td class="mono">320px HEVC-Alpha PiP</td>
+            <td class="mono"><strong>10.11 fps</strong> (15.8s)</td>
+            <td class="mono">9.48 fps (16.9s)</td>
+            <td class="mono">6.36 GiB</td>
+          </tr>
+          <tr>
+            <td><strong>LatentSync 1.6 (10-step DeepCache)</strong></td>
+            <td class="mono">512×512</td>
+            <td class="mono">1280×720 H.264</td>
+            <td class="mono">—</td>
+            <td class="mono"><strong>1.19 fps</strong> (135s)</td>
+            <td class="mono">6.99 GiB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="usage">
+    <h2 data-i18n="usageTitle">一条命令上手</h2>
+    <p class="sec-lead" data-i18n="usageLead">所有子命令内置合理默认值（数据目录 ~/.lipsync-rs，自动下载 MuseTalk 权重，自动发现本地 VoxCPM）。</p>
+    <pre class="code"># 1. 启动内置 Lipsync Studio（首次运行自动下载权重并打开浏览器）
+lipsync
+
+# 2. 以后台常驻守护进程方式运行（类似 voxcpm daemon）
+lipsync daemon start --open
+lipsync daemon status
+lipsync daemon stop
+
+# 3. 命令行极速制作数字人并一键文字生成透明圆形画中画视频
+lipsync prepare my_talking_clip.mov
+lipsync render --avatar my_talking_clip --text "大家好，欢迎来到我的技术频道！" --voice tyr_studio_podcast
+
+# 4. 使用现成 WAV 音频 + 高清 GFPGAN 512px 修复
+lipsync render --avatar my_talking_clip --audio narration.wav --gfpgan
+
+# 5. 检查 Apple Silicon Metal 4 NAX 运行时
+lipsync doctor</pre>
+  </section>
+
+  <section id="releases">
+    <h2 data-i18n="relTitle">GitHub Releases 下载</h2>
+    <p class="sec-lead" data-i18n="relLead">所有正式发布包均使用 Apple Developer ID Application 证书签名，并附带同版本 mlx.metallib 与 SHA-256 校验文件。</p>
+    <div id="releaseList"></div>
+  </section>
+</main>
+
+<footer class="container">
+  <div>lipsync-rs · MIT License (code &amp; MuseTalk 1.5 weights; LatentSync 1.6 weights OpenRAIL++)</div>
+  <div>
+    <a href="https://github.com/tyrchen/lipsync-rs" target="_blank">GitHub</a> ·
+    <a href="https://github.com/tyrchen/lipsync-rs/releases" target="_blank">Releases</a> ·
+    <a href="install.sh" target="_blank">install.sh</a>
+  </div>
+</footer>
+
+<script>
+const I18N = {
+  zh: {
+    navFeatures: '核心特性', navBench: '实测性能', navUsage: '一条命令上手', navDownloads: '版本下载',
+    kicker: 'Apple Silicon 原生 · Developer ID 签名 · 纯 Rust + Metal 4 NAX',
+    heroTitle: '一条命令启动本地数字人 Studio',
+    heroSub: '单二进制集成双语 WebUI、摄像头数字人录制、MuseTalk 1.5 + 原生 MLX BF16 GFPGAN 512px、LatentSync 1.6 DeepCache、透明 HEVC-Alpha 画中画，以及本地 VoxCPM 声音克隆联动。零 Python、零 PyTorch。',
+    installLabel: '一键安装（macOS Apple Silicon，含 SHA-256 与 Apple Developer ID 签名校验）',
+    btnCopy: '复制命令', btnCopied: '已复制 ✓',
+    btnDownloadTar: '下载 Apple Silicon 签名包 (.tar.gz)',
+    stat1: 'MuseTalk 1.5 320px 透明 PiP（M5 Pro）',
+    stat2: 'MuseTalk + 原生 MLX GFPGAN 512px（快 Core ML 5.4×）',
+    stat3: 'LatentSync 1.6 10 步 DeepCache 720p',
+    stat4: '峰值统一显存（较 PyTorch MPS 降低 86%）',
+    featTitle: '为桌面出镜视频打造的全本地工作流',
+    featLead: '所有模型推理、人脸追踪、视频合成与编码均在你的 Mac 本地完成，保护隐私且无云端按分钟计费。',
+    f1t: '内置双语 WebUI 与摄像头录制',
+    f1d: '运行一条 lipsync 即可打开本地 Studio：摄像头直录 10–15 秒说话视频（带构图参考框与眼镜去蓝光反光），一键构建可复用数字人库。',
+    f2t: '无缝联动本地 VoxCPM 声音克隆',
+    f2d: '自动发现本机 voxcpm 服务与你的克隆音色，输入台词文本即可「语音合成 → 驱动口型 → 输出透明画中画视频」一键完成。',
+    f3t: '自定义 Metal Kernel 与透明 PiP',
+    f3d: '融合 32-group GroupNorm、2× 双线性核与单通道仿射贴回核，直出带 Alpha 透明通道的圆形/圆角 HEVC-Alpha 和 ProRes 4444 视频。',
+    benchTitle: 'Apple M5 Pro 实测性能（6.40 秒 / 160 帧）',
+    benchLead: '包含音频编码、神经网络推理、GPU 合成与 VideoToolbox 硬件编码的完整端到端吞吐。',
+    usageTitle: '一条命令上手',
+    usageLead: '所有子命令内置合理默认值（数据目录 ~/.lipsync-rs，自动下载 MuseTalk 权重，自动发现本地 VoxCPM）。',
+    relTitle: 'GitHub Releases 下载',
+    relLead: '所有正式发布包均使用 Apple Developer ID Application 证书签名，并附带同版本 mlx.metallib 与 SHA-256 校验文件。',
+  },
+  en: {
+    navFeatures: 'Features', navBench: 'Benchmarks', navUsage: 'Quick Start', navDownloads: 'Downloads',
+    kicker: 'Native Apple Silicon · Developer ID Signed · Pure Rust + Metal 4 NAX',
+    heroTitle: 'One Command Local Lip-Sync Studio',
+    heroSub: 'Single signed macOS binary embedding a bilingual Studio WebUI, webcam avatar recorder, MuseTalk 1.5 + Native MLX BF16 GFPGAN 512px, LatentSync 1.6 DeepCache, transparent HEVC-Alpha PiP, and local VoxCPM voice-clone bridge. Zero Python, zero PyTorch.',
+    installLabel: 'One-Line Install (macOS Apple Silicon, verified SHA-256 & Apple Developer ID signature)',
+    btnCopy: 'Copy', btnCopied: 'Copied ✓',
+    btnDownloadTar: 'Download Signed macOS Bundle (.tar.gz)',
+    stat1: 'MuseTalk 1.5 320px Alpha PiP (M5 Pro)',
+    stat2: 'MuseTalk + Native MLX GFPGAN 512px (5.4× vs Core ML)',
+    stat3: 'LatentSync 1.6 10-step DeepCache 720p',
+    stat4: 'Peak Unified GPU Memory (86% lower vs PyTorch MPS)',
+    featTitle: 'End-to-End Local Talking-Head Workflow',
+    featLead: 'Face tracking, neural lip-sync, 512px restoration, alpha compositing, and hardware encoding all run privately on your Mac.',
+    f1t: 'Embedded Studio WebUI & Webcam Recorder',
+    f1d: 'Run `lipsync` to launch Studio: record a 10–15s speaking clip with framing guides & glasses de-glare, and manage reusable .avatar snapshots.',
+    f2t: 'Native Local VoxCPM Voice-Clone Bridge',
+    f2d: 'Auto-discovers your local voxcpm daemon and cloned voices — turn narration text directly into a lip-synced transparent PiP video in one click.',
+    f3t: 'Custom Metal Kernels & Transparent PiP',
+    f3d: 'Fused 32-group GroupNorm, single-pass 2× bilinear kernels, and inverse-affine VideoToolbox HEVC-Alpha / ProRes 4444 overlays.',
+    benchTitle: 'Apple M5 Pro End-to-End Benchmarks (6.40s / 160 frames)',
+    benchLead: 'Full pipeline wall time including audio encoding, neural inference, GPU compositing, and hardware VideoToolbox encoding.',
+    usageTitle: 'Zero-Config CLI & Studio',
+    usageLead: 'Sensible defaults everywhere (~/.lipsync-rs data root, automatic first-run MuseTalk weight download, automatic VoxCPM discovery).',
+    relTitle: 'GitHub Releases',
+    relLead: 'Signed with an Apple Developer ID Application certificate and bundled with matching mlx.metallib + SHA-256 checksums.',
+  }
+};
+
+let lang = localStorage.getItem('lipsync_docs_lang') || 'zh';
+function setLang(l) {
+  lang = l;
+  localStorage.setItem('lipsync_docs_lang', l);
+  document.querySelectorAll('.lang-pill button').forEach(b => b.classList.toggle('active', b.dataset.lang === l));
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (I18N[l][k]) el.textContent = I18N[l][k];
+  });
+}
+
+function copyInstall() {
+  navigator.clipboard.writeText(document.getElementById('installCmd').textContent).then(() => {
+    const b = document.getElementById('copyBtn');
+    b.textContent = I18N[lang].btnCopied;
+    setTimeout(() => { b.textContent = I18N[lang].btnCopy; }, 1800);
+  });
+}
+
+async function loadReleases() {
+  const listEl = document.getElementById('releaseList');
+  try {
+    const r = await fetch('releases.json');
+    const rels = await r.json();
+    if (!Array.isArray(rels) || rels.length === 0) {
+      listEl.innerHTML = '<div class="release-card"><div>Checking GitHub Releases…</div><a class="btn" href="https://github.com/tyrchen/lipsync-rs/releases">View on GitHub</a></div>';
+      return;
+    }
+    const latest = rels[0];
+    document.getElementById('latestTagBadge').textContent = latest.tag_name;
+    const tar = (latest.assets || []).find(a => a.name.endsWith('.tar.gz'));
+    const sha = (latest.assets || []).find(a => a.name.endsWith('.sha256'));
+    if (tar) document.getElementById('directDownloadBtn').href = tar.browser_download_url;
+    if (sha) document.getElementById('shaDownloadBtn').href = sha.browser_download_url;
+
+    listEl.innerHTML = rels.map(rel => {
+      const tAsset = (rel.assets || []).find(a => a.name.endsWith('.tar.gz'));
+      const sAsset = (rel.assets || []).find(a => a.name.endsWith('.sha256'));
+      const date = (rel.published_at || '').slice(0, 10);
+      const sizeMb = tAsset ? (tAsset.size / 1048576).toFixed(1) + ' MB' : '';
+      return `
+        <div class="release-card">
+          <div>
+            <div style="font-weight:700;font-size:16px;">${rel.tag_name} <span class="mono" style="color:var(--muted);font-weight:400;margin-left:8px;">${date} ${sizeMb ? '· ' + sizeMb : ''}</span></div>
+            <div style="font-size:13px;color:var(--muted);margin-top:2px;">${rel.name || rel.tag_name}</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${tAsset ? `<a class="btn btn-primary" href="${tAsset.browser_download_url}">Download .tar.gz</a>` : ''}
+            ${sAsset ? `<a class="btn" href="${sAsset.browser_download_url}">SHA-256</a>` : ''}
+            <a class="btn" href="${rel.html_url}" target="_blank">Notes</a>
+          </div>
+        </div>`;
+    }).join('');
+  } catch (e) {
+    listEl.innerHTML = '<div class="release-card"><a class="btn btn-primary" href="https://github.com/tyrchen/lipsync-rs/releases">View Releases on GitHub</a></div>';
+  }
+}
+
+setLang(lang);
+loadReleases();
+</script>
+</body>
+</html>
