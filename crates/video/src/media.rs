@@ -9,7 +9,9 @@
 use std::{
     io::{Read, Write},
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, SyncSender},
+    thread::{self, JoinHandle},
 };
 
 use lipsync_rs_core::VideoCodec;
@@ -327,10 +329,14 @@ pub fn encode_source_frames_rgb24_mov(
 
 /// Streaming VideoToolbox video writer accepting tightly-packed `RGBA8` frames from the GPU
 /// compositor and muxing optional WAV audio in a single pass.
+///
+/// Uses a bounded background writer thread (`16`-frame queue) so `ffmpeg` pipe writes and
+/// VideoToolbox hardware encoding overlap asynchronously with MLX GPU inference.
 #[derive(Debug)]
 pub struct VideoWriter {
     child: Child,
-    stdin: Option<ChildStdin>,
+    tx: Option<SyncSender<Vec<u8>>>,
+    writer_thread: Option<JoinHandle<std::io::Result<()>>>,
     expected_frame_bytes: usize,
     output_path: std::path::PathBuf,
 }
@@ -455,21 +461,44 @@ impl VideoWriter {
             path: output_path.to_path_buf(),
             source,
         })?;
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take().ok_or_else(|| VideoError::Ffmpeg {
+            tool: "ffmpeg",
+            message: "failed to capture ffmpeg stdin pipe".to_owned(),
+        })?;
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        let writer_thread = thread::spawn(move || -> std::io::Result<()> {
+            for frame in rx {
+                stdin.write_all(&frame)?;
+            }
+            stdin.flush()?;
+            Ok(())
+        });
         Ok(Self {
             child,
-            stdin,
+            tx: Some(tx),
+            writer_thread: Some(writer_thread),
             expected_frame_bytes: (width as usize) * (height as usize) * 4,
             output_path: output_path.to_path_buf(),
         })
     }
 
-    /// Writes one tightly-packed `RGBA8` frame (`width * height * 4` bytes).
+    /// Writes one tightly-packed `RGBA8` frame (`width * height * 4` bytes) by cloning into the
+    /// async encoder queue.
     ///
     /// # Errors
     ///
     /// Returns [`VideoError::Ffmpeg`] on size mismatch or broken pipe.
     pub fn write_rgba_frame(&mut self, rgba: &[u8]) -> Result<()> {
+        self.write_rgba_frame_owned(rgba.to_vec())
+    }
+
+    /// Enqueues an owned `RGBA8` frame (`width * height * 4` bytes) onto the async VideoToolbox
+    /// writer thread with zero extra copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VideoError::Ffmpeg`] on size mismatch or broken pipe.
+    pub fn write_rgba_frame_owned(&mut self, rgba: Vec<u8>) -> Result<()> {
         if rgba.len() != self.expected_frame_bytes {
             return Err(VideoError::Ffmpeg {
                 tool: "ffmpeg",
@@ -480,23 +509,33 @@ impl VideoWriter {
                 ),
             });
         }
-        let stdin = self.stdin.as_mut().ok_or_else(|| VideoError::Ffmpeg {
+        let tx = self.tx.as_ref().ok_or_else(|| VideoError::Ffmpeg {
             tool: "ffmpeg",
-            message: "VideoWriter stdin already closed".to_owned(),
+            message: "VideoWriter encoder queue already closed".to_owned(),
         })?;
-        stdin.write_all(rgba).map_err(|source| VideoError::Io {
-            path: self.output_path.clone(),
-            source,
+        tx.send(rgba).map_err(|_| VideoError::Ffmpeg {
+            tool: "ffmpeg",
+            message: "VideoWriter background pipe closed unexpectedly".to_owned(),
         })
     }
 
-    /// Finalizes the stream, closes stdin, and verifies `ffmpeg` exited cleanly.
+    /// Finalizes the stream, drains the async writer queue, and verifies `ffmpeg` exited cleanly.
     ///
     /// # Errors
     ///
     /// Returns [`VideoError::Ffmpeg`] if encoding or muxing failed.
     pub fn finish(mut self) -> Result<()> {
-        drop(self.stdin.take());
+        drop(self.tx.take());
+        if let Some(handle) = self.writer_thread.take() {
+            let io_res = handle.join().map_err(|_| VideoError::Ffmpeg {
+                tool: "ffmpeg",
+                message: "VideoWriter background thread panicked".to_owned(),
+            })?;
+            io_res.map_err(|source| VideoError::Io {
+                path: self.output_path.clone(),
+                source,
+            })?;
+        }
         let out = self
             .child
             .wait_with_output()

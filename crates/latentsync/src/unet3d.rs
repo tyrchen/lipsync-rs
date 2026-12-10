@@ -498,6 +498,20 @@ impl DownBlock3d {
         })
     }
 
+    fn forward_layer(
+        &self,
+        i: usize,
+        mut x: Array,
+        temb_silu: &Array,
+        audio_ctx: &Array,
+    ) -> Result<Array> {
+        x = self.resnets[i].forward(&x, temb_silu)?;
+        if let Some(attns) = &self.attentions {
+            x = attns[i].forward(&x, audio_ctx)?;
+        }
+        self.motion_modules[i].forward(&x)
+    }
+
     fn forward(
         &self,
         mut x: Array,
@@ -506,11 +520,7 @@ impl DownBlock3d {
         skips: &mut Vec<Array>,
     ) -> Result<Array> {
         for i in 0..self.resnets.len() {
-            x = self.resnets[i].forward(&x, temb_silu)?;
-            if let Some(attns) = &self.attentions {
-                x = attns[i].forward(&x, audio_ctx)?;
-            }
-            x = self.motion_modules[i].forward(&x)?;
+            x = self.forward_layer(i, x, temb_silu, audio_ctx)?;
             skips.push(x.clone());
         }
         if let Some(ds) = &self.downsample {
@@ -581,6 +591,22 @@ impl UpBlock3d {
         })
     }
 
+    fn forward_layer(
+        &self,
+        i: usize,
+        x: &Array,
+        skip: &Array,
+        temb_silu: &Array,
+        audio_ctx: &Array,
+    ) -> Result<Array> {
+        let mut h = concatenate(&[x, skip], -1)?;
+        h = self.resnets[i].forward(&h, temb_silu)?;
+        if let Some(attns) = &self.attentions {
+            h = attns[i].forward(&h, audio_ctx)?;
+        }
+        self.motion_modules[i].forward(&h)
+    }
+
     fn forward(
         &self,
         mut x: Array,
@@ -592,12 +618,7 @@ impl UpBlock3d {
             let skip = skips.pop().ok_or_else(|| LatentSyncError::InvalidInput {
                 reason: "3D UNet skip stack underflow".to_owned(),
             })?;
-            x = concatenate(&[&x, &skip], -1)?;
-            x = self.resnets[i].forward(&x, temb_silu)?;
-            if let Some(attns) = &self.attentions {
-                x = attns[i].forward(&x, audio_ctx)?;
-            }
-            x = self.motion_modules[i].forward(&x)?;
+            x = self.forward_layer(i, &x, &skip, temb_silu, audio_ctx)?;
         }
         if let Some(us) = &self.upsample {
             let s = x.shape();
@@ -639,6 +660,15 @@ impl MidBlock3d {
         let x = self.attention.forward(&x, audio_ctx)?;
         self.resnet1.forward(&x, temb_silu)
     }
+}
+
+/// Cached deep-trunk U-Net feature (`cache_branch_id = 0`) reused across adjacent diffusion
+/// denoising steps by DeepCache (`LatentSync/scripts/inference.py` `--enable_deepcache`).
+#[derive(Debug, Clone)]
+pub struct DeepCacheState {
+    /// Output of `up_blocks[3]` layer 0 (`[B, F, 64, 64, 320]` FP16), directly feeding
+    /// `up_blocks[3]` layers 1 and 2 on cached steps.
+    pub branch0: Array,
 }
 
 /// LatentSync 1.6 13-channel 3D U-Net (`UNet3DConditionModel`) running in strict FP16 NHWC.
@@ -754,6 +784,31 @@ impl LatentSyncUnet3d {
         timestep: usize,
         audio_ctx: &Array,
     ) -> Result<Array> {
+        let mut unused_cache = None;
+        self.forward_5d_deepcache(latent_5d, timestep, audio_ctx, &mut unused_cache, false)
+    }
+
+    /// Runs one denoising U-Net pass with optional DeepCache (`cache_branch_id = 0`) reuse.
+    ///
+    /// - When `reuse_cache` is `false` (or `cache` is empty / incompatible), executes the full 3D
+    ///   U-Net and stores the `up_blocks[3]` layer-0 output (`[B, F, 64, 64, 320]`) in `cache`.
+    /// - When `reuse_cache` is `true` and a valid cache entry exists (automatically slicing the
+    ///   conditional `B=1` branch if `cache` was populated at `B=2` under Dynamic CFG), skips
+    ///   `down_blocks[0]` layer 1 + downsample, `down_blocks[1..4]`, `mid_block`,
+    ///   `up_blocks[0..3]`, and `up_blocks[3]` layer 0 (~75% of total U-Net FLOPs), running only
+    ///   the shallow L0 entry/exit blocks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LatentSyncError::InvalidInput`] on shape mismatch or propagates MLX errors.
+    pub fn forward_5d_deepcache(
+        &self,
+        latent_5d: &Array,
+        timestep: usize,
+        audio_ctx: &Array,
+        cache: &mut Option<DeepCacheState>,
+        reuse_cache: bool,
+    ) -> Result<Array> {
         let s = latent_5d.shape();
         let acs = audio_ctx.shape();
         if s.len() != 5 || s[4] != 13 {
@@ -785,17 +840,67 @@ impl LatentSyncUnet3d {
             .forward(&silu(&self.time_l0.forward(&t_arr)?)?)?;
         let temb_silu = silu(&temb)?;
 
-        let mut x = self.conv_in.forward_5d_same(&x_in)?;
-        let mut skips = Vec::with_capacity(12);
-        skips.push(x.clone());
+        // Shallow entry: conv_in + down_blocks[0].layer[0] always run fresh.
+        let s0 = self.conv_in.forward_5d_same(&x_in)?;
+        let s1 = self.down_blocks[0].forward_layer(0, s0.clone(), &temb_silu, &ctx)?;
 
-        for down in &self.down_blocks {
-            x = down.forward(x, &temb_silu, &ctx, &mut skips)?;
-        }
-        x = self.mid_block.forward(&x, &temb_silu, &ctx)?;
-        for up in &self.up_blocks {
-            x = up.forward(x, &mut skips, &temb_silu, &ctx)?;
-        }
+        // Check if we can reuse the cached deep-trunk feature (branch_id = 0).
+        let cached_h = if reuse_cache {
+            cache.as_ref().and_then(|st| {
+                let cs = st.branch0.shape();
+                if cs.len() == 5 && cs[1] == s[1] && cs[2] == s[2] && cs[3] == s[3] {
+                    if cs[0] == s[0] {
+                        Some(st.branch0.clone())
+                    } else if cs[0] == 2 && s[0] == 1 {
+                        // Dynamic CFG transition (B=2 -> B=1): reuse the conditional branch!
+                        Some(st.branch0.index((1..2, .., .., .., ..)))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        let mut x = if let Some(h_cached) = cached_h {
+            h_cached
+        } else {
+            // Full deep trunk: down_blocks[0].layer[1] + ds -> down[1..4] -> mid -> up[0..3]
+            // -> up[3].layer[0].
+            let mut skips = Vec::with_capacity(12);
+            skips.push(s0.clone());
+            skips.push(s1.clone());
+
+            let mut h = self.down_blocks[0].forward_layer(1, s1.clone(), &temb_silu, &ctx)?;
+            skips.push(h.clone());
+            if let Some(ds) = &self.down_blocks[0].downsample {
+                h = ds.forward_5d_stride2_same(&h)?;
+                skips.push(h.clone());
+            }
+            for down in &self.down_blocks[1..] {
+                h = down.forward(h, &temb_silu, &ctx, &mut skips)?;
+            }
+            h = self.mid_block.forward(&h, &temb_silu, &ctx)?;
+            for up in &self.up_blocks[..3] {
+                h = up.forward(h, &mut skips, &temb_silu, &ctx)?;
+            }
+            let skip_up3_0 = skips.pop().ok_or_else(|| LatentSyncError::InvalidInput {
+                reason: "3D UNet skip stack underflow at up_blocks[3].0".to_owned(),
+            })?;
+            let h_branch0 =
+                self.up_blocks[3].forward_layer(0, &h, &skip_up3_0, &temb_silu, &ctx)?;
+            *cache = Some(DeepCacheState {
+                branch0: h_branch0.clone(),
+            });
+            h_branch0
+        };
+
+        // Shallow exit: up_blocks[3].layer[1..3] + conv_norm_out + conv_out always run fresh.
+        x = self.up_blocks[3].forward_layer(1, &x, &s1, &temb_silu, &ctx)?;
+        x = self.up_blocks[3].forward_layer(2, &x, &s0, &temb_silu, &ctx)?;
 
         let h = self.conv_norm_out.forward_5d_silu(&x)?;
         self.conv_out.forward_5d_same(&h)

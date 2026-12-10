@@ -137,6 +137,7 @@ impl From<CliMaskMode> for MaskMode {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Verify Apple Silicon GPU, M5 NAX metallib availability, and unified memory limits.
     Doctor {
@@ -267,6 +268,9 @@ enum Command {
         /// Reference frame policy for LatentSync (`neutral` or `same-frame`).
         #[arg(long, value_enum)]
         ref_policy: Option<CliRefPolicy>,
+        /// DeepCache feature reuse interval for LatentSync (`0` or `1` disables; default `3`).
+        #[arg(long)]
+        deepcache_interval: Option<u32>,
         /// Luma CAS sharpening strength (`0.0..=1.0`; `0.7` default for MuseTalk, `0.0` for
         /// LatentSync).
         #[arg(long)]
@@ -514,6 +518,7 @@ fn main() -> Result<()> {
             dynamic_cfg,
             sampler,
             ref_policy,
+            deepcache_interval,
             cas,
             seed,
             require_nax,
@@ -532,7 +537,11 @@ fn main() -> Result<()> {
                 paths.latentsync_unet = Some(p);
             }
             if let Some(p) = gfpgan_model {
-                paths.gfpgan_coreml = Some(p);
+                if p.extension().is_some_and(|e| e == "safetensors") {
+                    paths.gfpgan_mlx = Some(p);
+                } else {
+                    paths.gfpgan_coreml = Some(p);
+                }
             }
 
             let layout = parse_pip_layout(&pip)?;
@@ -584,6 +593,9 @@ fn main() -> Result<()> {
             }
             if let Some(rp) = ref_policy {
                 render_cfg.reference_policy = rp.into();
+            }
+            if let Some(dc_int) = deepcache_interval {
+                render_cfg.deepcache_interval = dc_int;
             }
             if gfpgan {
                 render_cfg.enhance = EnhanceMode::GfpganCoreMl {

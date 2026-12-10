@@ -5,15 +5,18 @@
 use half::f16;
 use lipsync_rs_core::{AffineMatrix2x3, PipLayout};
 use lipsync_rs_kernels::{PipKernelMode, warp_affine_jaw_cas_pip_rgba};
-use mlx_rs::Array;
+use mlx_rs::{
+    Array,
+    ops::{
+        broadcast_to,
+        indexing::{IndexOp, NewAxis},
+    },
+};
 
 use crate::{
     avatar_store::AnchorPose,
     error::Result,
-    geometry::{
-        apply_affine, compose_affine, resize_mask_bilinear, resize_rgb_bilinear,
-        warp_affine_rgb_bilinear,
-    },
+    geometry::{apply_affine, compose_affine, resize_rgb_bilinear, warp_affine_rgb_bilinear},
 };
 
 /// Computes the output `(width, height)` in pixels for `layout` given source frame dimensions.
@@ -27,27 +30,19 @@ pub const fn output_dimensions(src_w: u32, src_h: u32, layout: PipLayout) -> (u3
     }
 }
 
-/// Upscales a `[H, W]` FP16 mask array to `[2H, 2W]` FP16 via bilinear interpolation (used when
-/// pairing 256x256 avatar masks with 512x512 Core ML GFPGAN enhanced faces).
+/// Upscales a `[H, W]` FP16 mask array to `[2H, 2W]` FP16 purely on GPU via MLX 2x repeat
+/// (zero CPU round-trip; the mask is already smoothly feathered so 2x GPU upscale preserves
+/// exact soft edges when pairing 256x256 avatar masks with 512x512 GFPGAN enhanced faces).
 ///
 /// # Errors
 ///
 /// Propagates MLX evaluation errors.
 pub fn upscale_mask_2x_f16(mask_f16: &Array) -> Result<Array> {
-    mask_f16.eval()?;
     let s = mask_f16.shape();
-    let (h, w) = (s[0] as u32, s[1] as u32);
-    let src_f32: Vec<f32> = mask_f16
-        .as_slice::<f16>()
-        .iter()
-        .map(|v| v.to_f32())
-        .collect();
-    let up = resize_mask_bilinear(&src_f32, w, h, w * 2, h * 2);
-    let up_f16: Vec<f16> = up.into_iter().map(f16::from_f32).collect();
-    Ok(Array::from_slice(
-        &up_f16,
-        &[(h * 2) as i32, (w * 2) as i32],
-    ))
+    let (h, w) = (s[0], s[1]);
+    let expanded = mask_f16.index((.., NewAxis, .., NewAxis));
+    let up = broadcast_to(&expanded, &[h, 2, w, 2])?.reshape(&[h * 2, w * 2])?;
+    Ok(up)
 }
 
 /// Composites one generated face (`[FH, FW, 3]` FP16 RGB in `[0, 1]`) onto its background

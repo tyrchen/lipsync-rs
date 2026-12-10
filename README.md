@@ -69,7 +69,8 @@ lipsync render \
   --codec hevc-alpha \
   --models-dir ./weights
 
-# Broadcast-grade 512px lower-lip/teeth restoration via native Core ML GFPGAN (Metal GPU)
+# Broadcast-grade 512px lower-lip/teeth restoration via native MLX BF16 batched GFPGAN
+# (auto-selects `gfpgan-mlx/gfpgan_v1.4_mlx.safetensors`, falls back to Core ML `.mlmodelc`)
 lipsync render \
   --avatar ./my_avatar.avatar \
   --audio narration_48k.wav \
@@ -82,7 +83,8 @@ lipsync render \
   --codec hevc-alpha \
   --models-dir ./weights
 
-# High-definition 512px LatentSync 1.6 full-frame render (16 steps, Fixed CFG 2.5)
+# High-definition 512px LatentSync 1.6 full-frame render
+# (12 steps DPM-Solver++, Dynamic CFG 2.5->1.0, DeepCache interval=3)
 lipsync render \
   --avatar ./my_avatar.avatar \
   --audio narration_48k.wav \

@@ -15,10 +15,11 @@ use mlx_rs::{
 use crate::{
     error::{LatentSyncError, Result},
     sampler::{DiffusionSampler, guidance_scale_for_step},
-    unet3d::LatentSyncUnet3d,
+    unet3d::{DeepCacheState, LatentSyncUnet3d},
 };
 
-/// Default LatentSync 1.6 temporal chunk length (`16` frames = `0.64 s` at 25 fps).
+/// Default LatentSync 1.6 temporal chunk length (`16` frames = `0.64 s` at 25 fps, keeping
+/// peak unified GPU memory under ~7 GiB even when sharing the Mac GPU with other apps).
 pub const DEFAULT_CHUNK_FRAMES: usize = 16;
 
 /// Sampling parameters for a LatentSync 1.6 chunk denoising pass.
@@ -26,7 +27,7 @@ pub const DEFAULT_CHUNK_FRAMES: usize = 16;
 pub struct LatentSyncSampleConfig {
     /// Diffusion sampler (`Ddim` or `DpmSolverPp`).
     pub sampler: SamplerKind,
-    /// Number of denoising steps (default `10`; `20` for maximum fidelity).
+    /// Number of denoising steps (default `12`; `20` for maximum fidelity).
     pub num_steps: usize,
     /// Fixed or Dynamic CFG guidance schedule.
     pub guidance: GuidanceSchedule,
@@ -34,16 +35,23 @@ pub struct LatentSyncSampleConfig {
     pub seed: u64,
     /// Streaming VAE micro-batch size (`2` recommended for 512x512).
     pub vae_micro_batch: usize,
+    /// DeepCache feature reuse interval (`0` or `1` disables; `3` recommended for ~2x speedup).
+    pub deepcache_interval: u32,
 }
 
 impl Default for LatentSyncSampleConfig {
     fn default() -> Self {
         Self {
-            sampler: SamplerKind::Ddim,
-            num_steps: 10,
-            guidance: GuidanceSchedule::Fixed { scale: 1.0 },
+            sampler: SamplerKind::DpmSolverPp,
+            num_steps: 12,
+            guidance: GuidanceSchedule::Dynamic {
+                early_steps: 9,
+                early_scale: 2.5,
+                late_scale: 1.0,
+            },
             seed: 1247,
             vae_micro_batch: DEFAULT_MICRO_BATCH_512,
+            deepcache_interval: 3,
         }
     }
 }
@@ -194,14 +202,23 @@ impl LatentSyncPipeline {
 
         let mut latents = broadcast_to(base_noise, &[1, f, h, w, 4])?;
         let timesteps: Vec<usize> = sampler.timesteps().to_vec();
+        let mut deepcache: Option<DeepCacheState> = None;
+        let dc_interval = cfg.deepcache_interval as usize;
 
         for (step_idx, &t) in timesteps.iter().enumerate() {
             let scale = guidance_scale_for_step(cfg.guidance, step_idx, timesteps.len());
+            let reuse_cache = dc_interval > 1 && (step_idx % dc_interval != 0);
             let noise_pred = if scale > 1.0 + 1e-4 {
                 if let Some((m2, ml2, r2, a2)) = &cfg_bundle {
                     let lat2 = concatenate(&[&latents, &latents], 0)?;
                     let unet_in = concatenate(&[&lat2, m2, ml2, r2], -1)?;
-                    let pred2 = self.unet.forward_5d(&unet_in, t, a2)?;
+                    let pred2 = self.unet.forward_5d_deepcache(
+                        &unet_in,
+                        t,
+                        a2,
+                        &mut deepcache,
+                        reuse_cache,
+                    )?;
                     let mut parts = split_equal(&pred2, 2, 0)?;
                     let uncond = parts.remove(0);
                     let cond = parts.remove(0);
@@ -210,11 +227,23 @@ impl LatentSyncPipeline {
                     uncond.add(&diff.multiply(&s_arr)?)?
                 } else {
                     let unet_in = concatenate(&[&latents, &mask_5d, &masked_5d, &ref_5d], -1)?;
-                    self.unet.forward_5d(&unet_in, t, &audio_4d)?
+                    self.unet.forward_5d_deepcache(
+                        &unet_in,
+                        t,
+                        &audio_4d,
+                        &mut deepcache,
+                        reuse_cache,
+                    )?
                 }
             } else {
                 let unet_in = concatenate(&[&latents, &mask_5d, &masked_5d, &ref_5d], -1)?;
-                self.unet.forward_5d(&unet_in, t, &audio_4d)?
+                self.unet.forward_5d_deepcache(
+                    &unet_in,
+                    t,
+                    &audio_4d,
+                    &mut deepcache,
+                    reuse_cache,
+                )?
             };
 
             latents = sampler.step(&noise_pred, step_idx, &latents)?;

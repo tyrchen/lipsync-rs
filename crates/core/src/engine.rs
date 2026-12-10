@@ -318,6 +318,11 @@ pub struct RenderConfig {
     /// of head roll/sway while preserving natural subtle micro-motion).
     #[serde(default)]
     pub stabilize: f32,
+    /// DeepCache cross-step deep-branch reuse interval for LatentSync 1.6 (`0` or `1` disables;
+    /// `3` matches upstream `DeepCacheSDHelper(cache_interval=3, cache_branch_id=0)` for ~2x
+    /// speedup with negligible quality loss).
+    #[serde(default)]
+    pub deepcache_interval: u32,
 }
 
 impl RenderConfig {
@@ -349,6 +354,7 @@ impl RenderConfig {
             lip_intensity: 1.0,
             temporal_smooth: 0.0,
             stabilize: 0.0,
+            deepcache_interval: 0,
         }
     }
 
@@ -372,12 +378,13 @@ impl RenderConfig {
             lip_intensity: 0.72,
             temporal_smooth: 0.18,
             stabilize: 0.0,
+            deepcache_interval: 0,
         }
     }
 
     /// Creates the recommended high-definition default configuration for LatentSync 1.6
-    /// (`512px`, `16` steps, Fixed CFG `2.5` to overcome closed-mouth reference priors on
-    /// calm desktop avatars, same-timestamp reference frame, `vae_decode_batch = 2`).
+    /// (`512px`, `12` steps `DPM-Solver++`, Dynamic CFG `2.5 -> 1.0` over first 9 steps,
+    /// DeepCache interval `3`, same-timestamp reference frame, `vae_decode_batch = 2`).
     ///
     /// # Examples
     ///
@@ -387,7 +394,8 @@ impl RenderConfig {
     /// let cfg = RenderConfig::latentsync_default();
     /// assert_eq!(cfg.engine, EngineKind::LatentSyncV16);
     /// assert_eq!(cfg.resolution, 512);
-    /// assert_eq!(cfg.steps, 16);
+    /// assert_eq!(cfg.steps, 12);
+    /// assert_eq!(cfg.deepcache_interval, 3);
     /// assert!(cfg.validate().is_ok());
     /// ```
     #[must_use]
@@ -395,9 +403,13 @@ impl RenderConfig {
         Self {
             engine: EngineKind::LatentSyncV16,
             resolution: EngineKind::LatentSyncV16.native_resolution(),
-            steps: 16,
-            sampler: SamplerKind::Ddim,
-            guidance: GuidanceSchedule::Fixed { scale: 2.5 },
+            steps: 12,
+            sampler: SamplerKind::DpmSolverPp,
+            guidance: GuidanceSchedule::Dynamic {
+                early_steps: 9,
+                early_scale: 2.5,
+                late_scale: 1.0,
+            },
             reference_policy: ReferenceFramePolicy::SameTimestampFrame,
             enhance: EnhanceMode::None,
             seed: 1247,
@@ -406,6 +418,7 @@ impl RenderConfig {
             lip_intensity: 1.0,
             temporal_smooth: 0.0,
             stabilize: 0.0,
+            deepcache_interval: 3,
         }
     }
 

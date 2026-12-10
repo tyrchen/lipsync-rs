@@ -20,7 +20,7 @@ use crate::{
     unet::MuseTalkUnet2d,
 };
 
-/// Default U-Net batch size for MuseTalk 1.5 V2 on Apple Silicon (optimal latency/throughput).
+/// Default U-Net batch size for MuseTalk 1.5 V2 on Apple Silicon (optimal latency/memory).
 pub const DEFAULT_UNET_BATCH_SIZE: usize = 8;
 
 /// MuseTalk 1.5 V2 inference pipeline sharing `AutoencoderKl` and `WhisperEncoder`.

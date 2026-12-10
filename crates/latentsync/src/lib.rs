@@ -11,7 +11,8 @@
 //!
 //! let cfg = LatentSyncSampleConfig::default();
 //! assert_eq!(DEFAULT_CHUNK_FRAMES, 16);
-//! assert_eq!(cfg.num_steps, 10);
+//! assert_eq!(cfg.num_steps, 12);
+//! assert_eq!(cfg.deepcache_interval, 3);
 //! ```
 
 #![forbid(unsafe_code)]
@@ -24,4 +25,4 @@ pub mod unet3d;
 pub use error::{LatentSyncError, Result};
 pub use pipeline::{DEFAULT_CHUNK_FRAMES, LatentSyncPipeline, LatentSyncSampleConfig};
 pub use sampler::{DiffusionSampler, guidance_scale_for_step};
-pub use unet3d::LatentSyncUnet3d;
+pub use unet3d::{DeepCacheState, LatentSyncUnet3d};

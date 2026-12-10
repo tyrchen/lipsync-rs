@@ -14,9 +14,11 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod gfpgan;
 pub mod pipeline;
 pub mod unet;
 
 pub use error::{MuseTalkError, Result};
+pub use gfpgan::{DEFAULT_GFPGAN_BATCH_SIZE, GfpganMlxEnhancer};
 pub use pipeline::{DEFAULT_UNET_BATCH_SIZE, MuseTalkPipeline};
 pub use unet::MuseTalkUnet2d;
