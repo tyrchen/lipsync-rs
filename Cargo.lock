@@ -1483,6 +1483,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lipsync-rs-latentsync"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "lipsync-rs-audio",
+ "lipsync-rs-core",
+ "lipsync-rs-kernels",
+ "lipsync-rs-loader",
+ "lipsync-rs-vae",
+ "mlx-rs",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "lipsync-rs-loader"
 version = "0.1.0"
 dependencies = [

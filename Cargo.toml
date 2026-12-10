@@ -40,6 +40,7 @@ lipsync-rs-audio = { version = "0.1.0", path = "crates/audio" }
 lipsync-rs-core = { version = "0.1.0", path = "crates/core" }
 lipsync-rs-coreml-face = { version = "0.1.0", path = "crates/coreml-face" }
 lipsync-rs-kernels = { version = "0.1.0", path = "crates/kernels" }
+lipsync-rs-latentsync = { version = "0.1.0", path = "crates/latentsync" }
 lipsync-rs-loader = { version = "0.1.0", path = "crates/loader" }
 lipsync-rs-musetalk = { version = "0.1.0", path = "crates/musetalk" }
 lipsync-rs-runtime = { version = "0.1.0", path = "crates/runtime" }

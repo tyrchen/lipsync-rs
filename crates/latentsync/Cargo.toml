@@ -1,0 +1,25 @@
+[package]
+name = "lipsync-rs-latentsync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "LatentSync 1.6 512px 3D U-Net diffusion lip-sync engine with Dynamic CFG, DDIM/DPM-Solver++, and Metal NAX."
+
+[dependencies]
+lipsync-rs-audio.workspace = true
+lipsync-rs-core.workspace = true
+lipsync-rs-kernels.workspace = true
+lipsync-rs-loader.workspace = true
+lipsync-rs-vae.workspace = true
+mlx-rs.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+half.workspace = true
+
+[lints]
+workspace = true
