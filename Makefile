@@ -1,6 +1,19 @@
 build:
 	@cargo build --workspace
 
+setup-mlx-0325:
+	@if [ ! -d vendors/mlx-rs ]; then \
+		mkdir -p vendors && \
+		git clone --depth 1 https://github.com/oxiglade/mlx-rs.git vendors/mlx-rs && \
+		git -C vendors/mlx-rs submodule update --init --depth 1 mlx-sys/src/mlx-c && \
+		git -C vendors/mlx-rs/mlx-sys/src/mlx-c fetch --depth 1 origin main && \
+		git -C vendors/mlx-rs/mlx-sys/src/mlx-c checkout 663004b70284 && \
+		git -C vendors/mlx-rs apply $(CURDIR)/patches/mlx-rs-0.32.5.patch; \
+	fi
+
+doctor:
+	@cargo run --release -p lipsync-rs-cli -- doctor
+
 check:
 	@cargo check --workspace --all-targets --all-features
 

@@ -1,20 +1,25 @@
-//! Core library for lipsync-rs.
+//! Core domain types and validation invariants for `lipsync-rs` (`clade:RFC-87`).
+//!
+//! This crate has zero GPU or FFI dependencies and stays `#![forbid(unsafe_code)]`,
+//! allowing external applications (such as Motif or custom video pipelines) to inspect
+//! `.avatar` snapshots and construct validated render configurations cleanly.
 
-/// Crate version, taken from `Cargo.toml` at compile time.
-///
-/// # Examples
-///
-/// ```
-/// assert!(!lipsync_rs_core::VERSION.is_empty());
-/// ```
+#![forbid(unsafe_code)]
+
+/// Crate version derived from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(test)]
-mod tests {
-    use super::VERSION;
+pub mod avatar;
+pub mod engine;
+pub mod error;
+pub mod pip;
 
-    #[test]
-    fn test_should_expose_package_version() {
-        assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-    }
-}
+pub use avatar::{
+    AVATAR_FORMAT_VERSION, AffineMatrix2x3, AvatarManifest, AvatarSnapshot, FaceBox, PingPongIndex,
+};
+pub use engine::{
+    EngineKind, EnhanceMode, GuidanceSchedule, ModelLicense, ReferenceFramePolicy, RenderConfig,
+    SamplerKind,
+};
+pub use error::{CoreError, Result};
+pub use pip::{OutputSpec, PipLayout, VideoCodec};

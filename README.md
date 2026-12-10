@@ -1,41 +1,33 @@
-![](https://github.com/tyrchen/rust-lib-template/workflows/build/badge.svg)
-
 # lipsync-rs
 
-description of the crate
+Apple Silicon local lip-sync digital human engine and reusable Rust crates supporting **MuseTalk 1.5 V2** (256px realtime PiP, MIT weights) and **LatentSync 1.6** (512px high-definition lips, OpenRAIL++ weights).
 
-## How to use it
+Design specification: `clade:RFC-87` · Benchmarks & visual A/B: `clade:RES-176`.
 
-```bash
-$ cargo generate --git https://github.com/tyrchen/rust-lib-template
-```
+## Workspace Layout (M0)
 
-## Agent support
+- `crates/core` (`lipsync-rs-core`): Engine configs, `.avatar` snapshot manifest, ping-pong frame indexer, PiP & VideoToolbox output specs (`#![forbid(unsafe_code)]`).
+- `crates/runtime` (`lipsync-rs-runtime`): Apple Silicon GPU detection, M5 NAX startup audit, and MLX unified memory guardrails (`#![forbid(unsafe_code)]`).
+- `crates/loader` (`lipsync-rs-loader`): Selective Hugging Face manifests (pruning 4.3 GB of LatentSync training artifacts), zero-overhead safetensors header inspector, FP16 enforcement, and SD 1.5 L0 `head_dim 40 -> 64` pre-alignment.
+- `apps/cli` (`lipsync`): Local CLI (`doctor`, `inspect-weights`, `model-info`).
+- `apps/server` (`lipsync-rs-server`): Persistent local inference daemon scaffold.
 
-Generated projects include agent-facing guidance for both Codex and Claude:
-
-- `AGENTS.md` for Codex project instructions.
-- `.agents/skills/{spec,research,impl}` for Codex skills.
-- `CLAUDE.md` and `.claude/skills/{spec,research,impl}` for Claude Code compatibility.
-- `.claude/settings.json` turns off Claude Code's `Co-Authored-By` commit / PR attribution, and a
-  `commit-msg` pre-commit hook rejects AI attribution trailers so history stays human-authored.
-
-## Common tasks
+## Quick Start (Apple Silicon)
 
 ```bash
-make fmt      # cargo +nightly fmt
-make lint     # fmt check + clippy -D warnings
-make test     # nextest + doc tests
-make audit    # cargo audit + cargo deny check
-make ci       # lint + test + audit
-```
+# 1. Fetch & patch mlx-rs 0.34 against MLX 0.32.5 (M5 NAX enabled)
+make setup-mlx-0325
 
-Have fun with this crate!
+# 2. Verify Apple Silicon GPU & M5 NAX runtime
+make doctor
+
+# 3. Inspect a local safetensors checkpoint without loading tensor payloads
+cargo run --release -p lipsync-rs-cli -- inspect-weights path/to/unet.safetensors
+
+# 4. Run full formatting, clippy, and test gates
+make lint && make test
+```
 
 ## License
 
-This project is distributed under the terms of MIT.
-
-See [LICENSE](LICENSE.md) for details.
-
-Copyright 2025 Tyr Chen
+Repository source code is MIT-licensed. Model weights are fetched on demand by the user from Hugging Face under their respective upstream licenses (`MuseTalk 1.5`: MIT; `LatentSync 1.6`: OpenRAIL++).
