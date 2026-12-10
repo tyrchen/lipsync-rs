@@ -171,9 +171,13 @@ impl MuseTalkPipeline {
         vae_micro_batch: usize,
     ) -> Result<Array> {
         let pred_latents = self.unet.forward_nhwc(latent_nhwc_8ch, audio_cond_pe)?;
-        pred_latents.eval()?;
-
         let mb = vae_micro_batch.max(1);
+        let b = usize::try_from(latent_nhwc_8ch.shape()[0]).unwrap_or(0);
+        if b > mb {
+            // Materialize once before splitting into multiple VAE decode micro-batches.
+            pred_latents.eval()?;
+        }
+
         let decoded = self.vae.decode_scaled_nhwc(&pred_latents, mb)?;
         let half = Array::from_f32(0.5).as_dtype(Dtype::Float16)?;
         let rgb = decoded.multiply(&half)?.add(&half)?;

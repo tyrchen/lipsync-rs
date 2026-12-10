@@ -241,7 +241,8 @@ enum Command {
         /// PiP damped head stabilization (`0.0..=1.0`; e.g., `0.80` removes 80% head tilt/sway).
         #[arg(long)]
         stabilize: Option<f32>,
-        /// Enable native Core ML (ANE/GPU) GFPGAN 512px face restoration on MuseTalk output.
+        /// Enable native MLX BF16 (or Core ML fallback) GFPGAN 512px face restoration on MuseTalk
+        /// output.
         #[arg(long)]
         gfpgan: bool,
         /// GFPGAN blend weight (`0.0..=1.0`, default `0.85`).
@@ -259,7 +260,7 @@ enum Command {
         /// Fixed CFG scale for LatentSync (`1.0..=4.0`, default `1.0`).
         #[arg(long)]
         cfg: Option<f32>,
-        /// Dynamic CFG schedule `EARLY:LATE:EARLY_STEPS` (e.g. `1.5:1.0:4`).
+        /// Dynamic CFG schedule `EARLY:LATE:EARLY_STEPS` (e.g. `2.5:1.0:7`).
         #[arg(long)]
         dynamic_cfg: Option<String>,
         /// Sampler for LatentSync (`ddim` or `dpmpp`).

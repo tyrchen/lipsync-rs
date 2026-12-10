@@ -24,7 +24,7 @@ use lipsync_rs_musetalk::{
 use lipsync_rs_runtime::{MemorySnapshot, NaxPolicy, RuntimeSession};
 use lipsync_rs_vae::AutoencoderKl;
 use lipsync_rs_video::{
-    LoadedAvatar, PrepareAvatarOptions, VideoWriter, compose_frame_rgba, output_dimensions,
+    LoadedAvatar, PrepareAvatarOptions, VideoWriter, compose_frame_rgba_array, output_dimensions,
     prepare_avatar, resize_rgb_bilinear, scale_affine_out, upscale_mask_2x_f16,
 };
 use mlx_rs::{
@@ -33,6 +33,7 @@ use mlx_rs::{
         broadcast_to,
         indexing::{IndexOp, take_axis},
     },
+    transforms::eval as mlx_eval_batch,
 };
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -245,14 +246,18 @@ impl LipSyncEngine {
         config.validate()?;
         let t_start = Instant::now();
 
-        let avatar = LoadedAvatar::open(avatar_dir)?;
+        let t_avatar = Instant::now();
+        let samples_16k = load_wav_16k_mono(audio_wav)?;
+        // Decode only the needed prefix of `source_frames.mov` when narration is shorter than
+        // the `.avatar` loop (assuming 25 fps with 4-frame safety margin).
+        let est_frames = ((samples_16k.duration_secs() * 25.0).ceil() as usize) + 4;
+        let avatar = LoadedAvatar::open_for_frames(avatar_dir, Some(est_frames))?;
+        let avatar_ms = t_avatar.elapsed().as_millis() as u64;
         let manifest = avatar.manifest();
         let fps = manifest.fps.get();
         let bg_w = manifest.width.get();
         let bg_h = manifest.height.get();
         let (out_w, out_h) = output_dimensions(bg_w, bg_h, output_spec.layout);
-
-        let samples_16k = load_wav_16k_mono(audio_wav)?;
         let mut writer = VideoWriter::start(
             output_video,
             out_w,
@@ -279,7 +284,9 @@ impl LipSyncEngine {
             )?,
         };
 
+        let t_finish = Instant::now();
         writer.finish()?;
+        let finish_ms = t_finish.elapsed().as_millis() as u64;
         let wall_ms = t_start.elapsed().as_millis() as u64;
         let duration_secs = (frames_rendered as f64) / f64::from(fps);
         let eff_fps = if wall_ms > 0 {
@@ -293,6 +300,8 @@ impl LipSyncEngine {
             engine = ?config.engine,
             frames = frames_rendered,
             wall_ms,
+            avatar_ms,
+            finish_ms,
             fps = format_args!("{eff_fps:.2}"),
             output = %output_video.display(),
             "lip-sync render complete"
@@ -418,13 +427,18 @@ impl LipSyncEngine {
         let gfpgan_mlx = self.gfpgan_mlx.as_ref();
         let gfpgan = self.gfpgan.as_ref();
 
+        let t_aud = Instant::now();
         let audio_cond = pipe.encode_audio_16k_tuned(
             samples_16k,
             fps,
             config.lip_intensity,
             config.temporal_smooth,
         )?;
+        let audio_ms = t_aud.elapsed().as_millis() as u64;
         let total_frames = audio_cond.shape()[0] as usize;
+        let mut infer_ms: u64 = 0;
+        let mut gfpgan_ms: u64 = 0;
+        let mut compose_ms: u64 = 0;
 
         let mut start = 0;
         while start < total_frames {
@@ -436,14 +450,17 @@ impl LipSyncEngine {
             let lat_batch = take_axis(latents_256, &idx_arr, 0)?;
             let aud_batch = audio_cond.index((start as i32..end as i32, .., ..));
 
+            let t_inf = Instant::now();
             let faces = pipe.generate_faces_rgb_01(
                 &lat_batch,
                 &aud_batch,
                 config.vae_decode_batch as usize,
             )?;
+            infer_ms += t_inf.elapsed().as_millis() as u64;
 
             // When native MLX BF16 GFPGAN is loaded, enhance the entire batch directly on GPU
             // with zero CPU round-trips or CVPixelBuffer conversions!
+            let t_gfp = Instant::now();
             let enhanced_512_batch =
                 if let (Some((blend, _)), Some(enhancer_mlx)) = (gfpgan_opts, gfpgan_mlx) {
                     Some(enhancer_mlx.enhance_batch_256_to_512_f16(
@@ -454,17 +471,21 @@ impl LipSyncEngine {
                 } else {
                     None
                 };
+            gfpgan_ms += t_gfp.elapsed().as_millis() as u64;
 
+            // Enqueue all compositing kernels for this batch and flush in ONE Metal submission!
+            let t_cmp = Instant::now();
+            let mut batch_rgba_arrays = Vec::with_capacity(batch_indices.len());
             for (bi, &src_i32) in batch_indices.iter().enumerate() {
                 let src_idx = src_i32 as usize;
                 let mask_256 = avatar.mask_256(src_idx, config.mask_mode);
                 let m256 = avatar.affine_256(src_idx);
 
-                let rgba = if let Some(ref faces_512) = enhanced_512_batch {
+                let rgba_arr = if let Some(ref faces_512) = enhanced_512_batch {
                     let face_512 = faces_512.index((bi as i32, .., .., ..));
                     let mask_512 = upscale_mask_2x_f16(&mask_256)?;
                     let m512 = scale_affine_out(m256, 2.0, 2.0);
-                    compose_frame_rgba(
+                    compose_frame_rgba_array(
                         avatar.bg_frame_rgb24(src_idx),
                         bg_w,
                         bg_h,
@@ -483,7 +504,7 @@ impl LipSyncEngine {
                     let face_512 = enhance_face_256_to_512_f16(&face_256, enhancer, blend)?;
                     let mask_512 = upscale_mask_2x_f16(&mask_256)?;
                     let m512 = scale_affine_out(m256, 2.0, 2.0);
-                    compose_frame_rgba(
+                    compose_frame_rgba_array(
                         avatar.bg_frame_rgb24(src_idx),
                         bg_w,
                         bg_h,
@@ -499,7 +520,7 @@ impl LipSyncEngine {
                     )?
                 } else {
                     let face_256 = faces.index((bi as i32, .., .., ..));
-                    compose_frame_rgba(
+                    compose_frame_rgba_array(
                         avatar.bg_frame_rgb24(src_idx),
                         bg_w,
                         bg_h,
@@ -514,10 +535,19 @@ impl LipSyncEngine {
                         output_spec.layout,
                     )?
                 };
-                writer.write_rgba_frame_owned(rgba)?;
+                batch_rgba_arrays.push(rgba_arr);
             }
+            mlx_eval_batch(batch_rgba_arrays.iter())?;
+            for arr in batch_rgba_arrays {
+                writer.write_rgba_frame_owned(arr.as_slice::<u8>().to_vec())?;
+            }
+            compose_ms += t_cmp.elapsed().as_millis() as u64;
             start = end;
         }
+        info!(
+            frames = total_frames,
+            audio_ms, infer_ms, gfpgan_ms, compose_ms, "musetalk stage breakdown"
+        );
         Ok(total_frames)
     }
 
@@ -602,10 +632,11 @@ impl LipSyncEngine {
                 sample_cfg,
             )?;
 
+            let mut chunk_rgba_arrays = Vec::with_capacity(chunk_indices.len());
             for (bi, &src_i32) in chunk_indices.iter().enumerate() {
                 let src_idx = src_i32 as usize;
                 let face = faces.index((bi as i32, .., .., ..));
-                let rgba = compose_frame_rgba(
+                let rgba_arr = compose_frame_rgba_array(
                     avatar.bg_frame_rgb24(src_idx),
                     bg_w,
                     bg_h,
@@ -619,7 +650,11 @@ impl LipSyncEngine {
                     cas_strength,
                     output_spec.layout,
                 )?;
-                writer.write_rgba_frame_owned(rgba)?;
+                chunk_rgba_arrays.push(rgba_arr);
+            }
+            mlx_eval_batch(chunk_rgba_arrays.iter())?;
+            for arr in chunk_rgba_arrays {
+                writer.write_rgba_frame_owned(arr.as_slice::<u8>().to_vec())?;
             }
             start = end;
         }

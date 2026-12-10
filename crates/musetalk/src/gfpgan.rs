@@ -10,11 +10,11 @@
 
 use std::{collections::HashMap, path::Path};
 
+use lipsync_rs_kernels::{bilinear_downsample_2x_nhwc, bilinear_upsample_2x_nhwc};
 use mlx_rs::{
     Array, Dtype,
     ops::{
         broadcast_to, clip, concatenate, conv2d, indexing::IndexOp, maximum, rsqrt, split_equal,
-        stack,
     },
 };
 use tracing::info;
@@ -22,7 +22,7 @@ use tracing::info;
 use crate::error::{MuseTalkError, Result};
 
 /// Default GPU micro-batch size for batched 512x512 MLX GFPGAN restoration.
-pub const DEFAULT_GFPGAN_BATCH_SIZE: usize = 4;
+pub const DEFAULT_GFPGAN_BATCH_SIZE: usize = 8;
 
 fn ensure_bf16(x: &Array) -> Result<Array> {
     if x.dtype() == Dtype::Bfloat16 {
@@ -35,42 +35,6 @@ fn ensure_bf16(x: &Array) -> Result<Array> {
 fn lrelu_bf16(x: &Array) -> Result<Array> {
     let slope = Array::from_f32(0.2).as_dtype(Dtype::Bfloat16)?;
     Ok(maximum(x, &x.multiply(&slope)?)?)
-}
-
-/// Exact `torch.nn.functional.interpolate(x, scale_factor=0.5, mode="bilinear",
-/// align_corners=False)` for even-sized NHWC `[B, H, W, C]` tensors (2x2 box average).
-fn bilinear_downsample_2x_nhwc(x: &Array) -> Result<Array> {
-    let s = x.shape();
-    let (b, h, w, c) = (s[0], s[1], s[2], s[3]);
-    Ok(x.reshape(&[b, h / 2, 2, w / 2, 2, c])?
-        .mean_axes(&[2, 4], false)?)
-}
-
-/// Exact `torch.nn.functional.interpolate(x, scale_factor=2.0, mode="bilinear",
-/// align_corners=False)` for NHWC `[B, H, W, C]` tensors via separable 0.75/0.25 edge blends.
-fn bilinear_upsample_2x_nhwc(x: &Array) -> Result<Array> {
-    let s = x.shape();
-    let (b, h, w, c) = (s[0], s[1], s[2], s[3]);
-    let w75 = Array::from_f32(0.75).as_dtype(x.dtype())?;
-    let w25 = Array::from_f32(0.25).as_dtype(x.dtype())?;
-
-    // Vertical 2x pass
-    let first_h = x.index((.., 0..1, .., ..));
-    let last_h = x.index((.., h - 1..h, .., ..));
-    let prev_h = concatenate(&[&first_h, &x.index((.., ..h - 1, .., ..))], 1)?;
-    let next_h = concatenate(&[&x.index((.., 1..h, .., ..)), &last_h], 1)?;
-    let even_h = x.multiply(&w75)?.add(&prev_h.multiply(&w25)?)?;
-    let odd_h = x.multiply(&w75)?.add(&next_h.multiply(&w25)?)?;
-    let v = stack(&[&even_h, &odd_h], 2)?.reshape(&[b, h * 2, w, c])?;
-
-    // Horizontal 2x pass
-    let first_w = v.index((.., .., 0..1, ..));
-    let last_w = v.index((.., .., w - 1..w, ..));
-    let prev_w = concatenate(&[&first_w, &v.index((.., .., ..w - 1, ..))], 2)?;
-    let next_w = concatenate(&[&v.index((.., .., 1..w, ..)), &last_w], 2)?;
-    let even_w = v.multiply(&w75)?.add(&prev_w.multiply(&w25)?)?;
-    let odd_w = v.multiply(&w75)?.add(&next_w.multiply(&w25)?)?;
-    Ok(stack(&[&even_w, &odd_w], 3)?.reshape(&[b, h * 2, w * 2, c])?)
 }
 
 fn take_tensor(weights: &mut HashMap<String, Array>, key: &str) -> Result<Array> {
@@ -272,8 +236,8 @@ impl ModulatedConv2d {
 #[derive(Debug)]
 struct StyleConv {
     modulated_conv: ModulatedConv2d,
-    noise_weight: Array,
-    noise: Array,
+    /// Precomputed `noise_weight * noise` (`[1, H, W, 1]` BF16) evaluated once at load time.
+    noise_scaled: Array,
     bias: Array,
 }
 
@@ -296,20 +260,23 @@ impl StyleConv {
             weights,
             &format!("stylegan_decoder.noises.noise{noise_idx}"),
         )?)?;
+        let noise_scaled = noise_weight.multiply(&noise)?;
+        noise_scaled.eval()?;
         let bias = ensure_bf16(&take_tensor(weights, &format!("{prefix}.bias"))?)?;
         Ok(Self {
             modulated_conv,
-            noise_weight,
-            noise,
+            noise_scaled,
             bias,
         })
     }
 
     fn forward(&self, x: &Array, style: &Array) -> Result<Array> {
         let sqrt2 = Array::from_f32(std::f32::consts::SQRT_2).as_dtype(Dtype::Bfloat16)?;
-        let y = self.modulated_conv.forward(x, style)?.multiply(&sqrt2)?;
-        let y = y
-            .add(&self.noise_weight.multiply(&self.noise)?)?
+        let y = self
+            .modulated_conv
+            .forward(x, style)?
+            .multiply(&sqrt2)?
+            .add(&self.noise_scaled)?
             .add(&self.bias)?;
         lrelu_bf16(&y)
     }

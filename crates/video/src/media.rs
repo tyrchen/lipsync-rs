@@ -146,6 +146,20 @@ fn parse_fraction(s: &str) -> Option<f32> {
 ///
 /// Returns [`VideoError::Ffmpeg`] if `ffmpeg` exits unsuccessfully or produces zero frames.
 pub fn decode_video_rgb24(path: &Path, target_fps: u32) -> Result<(VideoMeta, Vec<Vec<u8>>)> {
+    decode_video_rgb24_capped(path, target_fps, None)
+}
+
+/// Decodes up to `max_frames` tightly-packed `RGB24` frames resampled to `target_fps` using
+/// `ffmpeg -frames:v` so short renders skip decoding unused tail frames of long `.avatar` clips.
+///
+/// # Errors
+///
+/// Returns [`VideoError::Ffmpeg`] if `ffmpeg` exits unsuccessfully or produces zero frames.
+pub fn decode_video_rgb24_capped(
+    path: &Path,
+    target_fps: u32,
+    max_frames: Option<usize>,
+) -> Result<(VideoMeta, Vec<Vec<u8>>)> {
     let meta = probe_video(path)?;
     let frame_bytes = (meta.width as usize)
         .saturating_mul(meta.height as usize)
@@ -157,18 +171,17 @@ pub fn decode_video_rgb24(path: &Path, target_fps: u32) -> Result<(VideoMeta, Ve
         });
     }
 
-    let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-i"])
         .arg(path)
-        .args([
-            "-vf",
-            &format!("fps={target_fps}"),
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
+        .args(["-vf", &format!("fps={target_fps}")]);
+    if let Some(cap) = max_frames
+        && cap > 0
+    {
+        cmd.args(["-frames:v", &cap.to_string()]);
+    }
+    let mut child = cmd
+        .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

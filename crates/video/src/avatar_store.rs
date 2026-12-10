@@ -38,7 +38,10 @@ use crate::{
         remove_glasses_blue_glare_rgb24, resize_rgb_bilinear, scale_affine_out,
         smooth_bbox_sequence, smooth_kps3_sequence, smooth_kps5_sequence, warp_affine_rgb_bilinear,
     },
-    media::{decode_video_rgb24, encode_source_frames_rgb24_mov, transcode_source_frames_mov},
+    media::{
+        decode_video_rgb24, decode_video_rgb24_capped, encode_source_frames_rgb24_mov,
+        transcode_source_frames_mov,
+    },
 };
 
 /// Options controlling offline `.avatar` snapshot preparation.
@@ -485,6 +488,17 @@ impl LoadedAvatar {
     ///
     /// Returns [`VideoError`] if any required file is missing or malformed.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_for_frames(dir, None)
+    }
+
+    /// Opens an `.avatar` directory while decoding only the first `max_needed_frames` background
+    /// frames when `max_needed_frames < manifest.frame_count` (eliminates unnecessary H.264
+    /// decoding when the narration clip is shorter than the `.avatar` loop).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VideoError`] if any required file is missing or malformed.
+    pub fn open_for_frames(dir: &Path, max_needed_frames: Option<usize>) -> Result<Self> {
         let manifest_path = dir.join(MANIFEST_FILENAME);
         let raw_json = fs::read_to_string(&manifest_path).map_err(|source| VideoError::Io {
             path: manifest_path,
@@ -555,12 +569,17 @@ impl LoadedAvatar {
             None
         };
 
-        let (_, mut bg_frames_rgb24) =
-            decode_video_rgb24(&dir.join(SOURCE_FRAMES_FILENAME), manifest.fps.get())?;
-        if bg_frames_rgb24.len() > n {
-            bg_frames_rgb24.truncate(n);
+        let decode_cap = max_needed_frames.filter(|&cap| cap > 0 && cap < n);
+        let target_bg_len = decode_cap.unwrap_or(n);
+        let (_, mut bg_frames_rgb24) = decode_video_rgb24_capped(
+            &dir.join(SOURCE_FRAMES_FILENAME),
+            manifest.fps.get(),
+            decode_cap,
+        )?;
+        if bg_frames_rgb24.len() > target_bg_len {
+            bg_frames_rgb24.truncate(target_bg_len);
         }
-        while bg_frames_rgb24.len() < n {
+        while bg_frames_rgb24.len() < target_bg_len {
             if let Some(last) = bg_frames_rgb24.last().cloned() {
                 bg_frames_rgb24.push(last);
             } else {
@@ -628,7 +647,8 @@ impl LoadedAvatar {
     /// Returns the `RGB24` background frame slice for source frame `src_idx`.
     #[must_use]
     pub fn bg_frame_rgb24(&self, src_idx: usize) -> &[u8] {
-        &self.bg_frames_rgb24[src_idx]
+        let idx = src_idx.min(self.bg_frames_rgb24.len().saturating_sub(1));
+        &self.bg_frames_rgb24[idx]
     }
 
     /// Returns the median head pose across the avatar clip for PiP stabilization.

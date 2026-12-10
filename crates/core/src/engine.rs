@@ -349,7 +349,7 @@ impl RenderConfig {
             reference_policy: ReferenceFramePolicy::SameTimestampFrame,
             enhance: EnhanceMode::LumaCas { strength: 0.7 },
             seed: 1247,
-            vae_decode_batch: 4,
+            vae_decode_batch: 8,
             mask_mode: MaskMode::FullJaw,
             lip_intensity: 1.0,
             temporal_smooth: 0.0,
@@ -373,7 +373,7 @@ impl RenderConfig {
             reference_policy: ReferenceFramePolicy::SameTimestampFrame,
             enhance: EnhanceMode::LumaCas { strength: 0.85 },
             seed: 1247,
-            vae_decode_batch: 4,
+            vae_decode_batch: 8,
             mask_mode: MaskMode::CompactMouth,
             lip_intensity: 0.72,
             temporal_smooth: 0.18,
@@ -383,7 +383,7 @@ impl RenderConfig {
     }
 
     /// Creates the recommended high-definition default configuration for LatentSync 1.6
-    /// (`512px`, `12` steps `DPM-Solver++`, Dynamic CFG `2.5 -> 1.0` over first 9 steps,
+    /// (`512px`, `10` steps `DPM-Solver++`, Dynamic CFG `2.5 -> 1.0` over first 7 steps,
     /// DeepCache interval `3`, same-timestamp reference frame, `vae_decode_batch = 2`).
     ///
     /// # Examples
@@ -394,7 +394,7 @@ impl RenderConfig {
     /// let cfg = RenderConfig::latentsync_default();
     /// assert_eq!(cfg.engine, EngineKind::LatentSyncV16);
     /// assert_eq!(cfg.resolution, 512);
-    /// assert_eq!(cfg.steps, 12);
+    /// assert_eq!(cfg.steps, 10);
     /// assert_eq!(cfg.deepcache_interval, 3);
     /// assert!(cfg.validate().is_ok());
     /// ```
@@ -403,10 +403,10 @@ impl RenderConfig {
         Self {
             engine: EngineKind::LatentSyncV16,
             resolution: EngineKind::LatentSyncV16.native_resolution(),
-            steps: 12,
+            steps: 10,
             sampler: SamplerKind::DpmSolverPp,
             guidance: GuidanceSchedule::Dynamic {
-                early_steps: 9,
+                early_steps: 7,
                 early_scale: 2.5,
                 late_scale: 1.0,
             },

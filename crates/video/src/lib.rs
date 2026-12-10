@@ -27,7 +27,9 @@ pub mod media;
 pub use avatar_store::{
     AnchorPose, LatentSyncAvatarCache, LoadedAvatar, PrepareAvatarOptions, prepare_avatar,
 };
-pub use compositor::{compose_frame_rgba, output_dimensions, upscale_mask_2x_f16};
+pub use compositor::{
+    compose_frame_rgba, compose_frame_rgba_array, output_dimensions, upscale_mask_2x_f16,
+};
 pub use error::{Result, VideoError};
 pub use geometry::{
     CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, estimate_similarity_2d, latentsync_keep_mask,

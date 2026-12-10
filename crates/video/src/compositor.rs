@@ -2,11 +2,10 @@
 //! blending, dual-radius luma CAS detail boost, damped PiP head stabilization, and
 //! circular/rounded-rect RGBA PiP framing.
 
-use half::f16;
 use lipsync_rs_core::{AffineMatrix2x3, PipLayout};
 use lipsync_rs_kernels::{PipKernelMode, warp_affine_jaw_cas_pip_rgba};
 use mlx_rs::{
-    Array,
+    Array, Dtype,
     ops::{
         broadcast_to,
         indexing::{IndexOp, NewAxis},
@@ -74,11 +73,51 @@ pub fn compose_frame_rgba(
     cas_strength: f32,
     layout: PipLayout,
 ) -> Result<Vec<u8>> {
+    let rgba_arr = compose_frame_rgba_array(
+        bg_rgb24,
+        bg_w,
+        bg_h,
+        face_rgb_01_f16,
+        jaw_mask_f16,
+        m_bg_to_face,
+        m_bg_to_256,
+        face_bbox,
+        anchor_pose,
+        stabilize,
+        cas_strength,
+        layout,
+    )?;
+    rgba_arr.eval()?;
+    Ok(rgba_arr.as_slice::<u8>().to_vec())
+}
+
+/// Builds the lazy MLX GPU `[out_h, out_w, 4]` `uint8` RGBA compositing graph for one frame
+/// without forcing an immediate `eval()`, allowing callers to batch-evaluate an entire chunk
+/// of composited frames in one Metal command buffer.
+///
+/// # Errors
+///
+/// Propagates [`crate::VideoError::Kernel`] or [`crate::VideoError::Mlx`] on GPU failure.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_frame_rgba_array(
+    bg_rgb24: &[u8],
+    bg_w: u32,
+    bg_h: u32,
+    face_rgb_01_f16: &Array,
+    jaw_mask_f16: &Array,
+    m_bg_to_face: AffineMatrix2x3,
+    m_bg_to_256: AffineMatrix2x3,
+    face_bbox: [f32; 4],
+    anchor_pose: AnchorPose,
+    stabilize: f32,
+    cas_strength: f32,
+    layout: PipLayout,
+) -> Result<Array> {
     let (out_w, out_h, bg_for_gpu, m_out_to_face, pip_mode) = match layout {
         PipLayout::FullFrame => (
             bg_w,
             bg_h,
-            rgb24_to_f16_array(bg_rgb24, bg_w, bg_h),
+            rgb24_to_f16_array(bg_rgb24, bg_w, bg_h)?,
             m_bg_to_face,
             PipKernelMode::FullOpaque,
         ),
@@ -99,7 +138,7 @@ pub fn compose_frame_rgba(
             (
                 d,
                 d,
-                rgb24_to_f16_array(&cropped_rgb, d, d),
+                rgb24_to_f16_array(&cropped_rgb, d, d)?,
                 m_out_to_face,
                 PipKernelMode::Circle {
                     radius: (d as f32) * 0.5 - 1.0,
@@ -127,7 +166,7 @@ pub fn compose_frame_rgba(
             (
                 ow,
                 oh,
-                rgb24_to_f16_array(&cropped_rgb, ow, oh),
+                rgb24_to_f16_array(&cropped_rgb, ow, oh)?,
                 m_out_to_face,
                 PipKernelMode::RoundedRect {
                     corner_radius: radius as f32,
@@ -137,7 +176,7 @@ pub fn compose_frame_rgba(
         _ => (
             bg_w,
             bg_h,
-            rgb24_to_f16_array(bg_rgb24, bg_w, bg_h),
+            rgb24_to_f16_array(bg_rgb24, bg_w, bg_h)?,
             m_bg_to_face,
             PipKernelMode::FullOpaque,
         ),
@@ -151,19 +190,14 @@ pub fn compose_frame_rgba(
         cas_strength,
         pip_mode,
     )?;
-    rgba_arr.eval()?;
-
     let _ = (out_w, out_h);
-    Ok(rgba_arr.as_slice::<u8>().to_vec())
+    Ok(rgba_arr)
 }
 
-fn rgb24_to_f16_array(rgb24: &[u8], w: u32, h: u32) -> Array {
-    let inv = 1.0_f32 / 255.0_f32;
-    let f16s: Vec<f16> = rgb24
-        .iter()
-        .map(|&v| f16::from_f32(f32::from(v) * inv))
-        .collect();
-    Array::from_slice(&f16s, &[h as i32, w as i32, 3])
+fn rgb24_to_f16_array(rgb24: &[u8], w: u32, h: u32) -> Result<Array> {
+    let raw = Array::from_slice(rgb24, &[h as i32, w as i32, 3]);
+    let inv = Array::from_f32(1.0_f32 / 255.0_f32).as_dtype(Dtype::Float16)?;
+    Ok(raw.as_dtype(Dtype::Float16)?.multiply(&inv)?)
 }
 
 /// Crops a generous head-and-shoulders PiP window with optional damped head stabilization
