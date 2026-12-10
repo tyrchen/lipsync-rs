@@ -53,19 +53,30 @@ if (fx >= 1.0f && fx < float(FW - 2) && fy >= 1.0f && fy < float(FH - 2)) {
         float fb = w00 * float(face[i00 * 3 + 2]) + w10 * float(face[i10 * 3 + 2])
                  + w01 * float(face[i01 * 3 + 2]) + w11 * float(face[i11 * 3 + 2]);
 
-        if (cas_strength > 0.001f) {
-            // 4-neighbor luma CAS detail boost (clamped to prevent ringing)
-            uint iu = (y0 - 1) * FW + x0;
-            uint id = (y0 + 1) * FW + x0;
-            uint il = y0 * FW + (x0 - 1);
-            uint ir = y0 * FW + (x0 + 1);
+        if (cas_strength > 0.001f && x0 >= 2 && x0 + 2 < FW && y0 >= 2 && y0 + 2 < FH) {
+            // Dual-radius (1px + 2px) luma-only CAS detail boost: recovers both fine lip/teeth
+            // texture and 256px-upscaled lower-lip edge crispness without chroma artifacts.
+            uint iu1 = (y0 - 1) * FW + x0;
+            uint id1 = (y0 + 1) * FW + x0;
+            uint il1 = y0 * FW + (x0 - 1);
+            uint ir1 = y0 * FW + (x0 + 1);
+            uint iu2 = (y0 - 2) * FW + x0;
+            uint id2 = (y0 + 2) * FW + x0;
+            uint il2 = y0 * FW + (x0 - 2);
+            uint ir2 = y0 * FW + (x0 + 2);
             float yc = 0.299f * fr + 0.587f * fg + 0.114f * fb;
-            float yu = 0.299f * float(face[iu*3]) + 0.587f * float(face[iu*3+1]) + 0.114f * float(face[iu*3+2]);
-            float yd = 0.299f * float(face[id*3]) + 0.587f * float(face[id*3+1]) + 0.114f * float(face[id*3+2]);
-            float yl = 0.299f * float(face[il*3]) + 0.587f * float(face[il*3+1]) + 0.114f * float(face[il*3+2]);
-            float yr = 0.299f * float(face[ir*3]) + 0.587f * float(face[ir*3+1]) + 0.114f * float(face[ir*3+2]);
-            float blur_y = 0.25f * (yu + yd + yl + yr);
-            float delta = clamp((yc - blur_y) * cas_strength, -0.11f, 0.11f);
+            float yu1 = 0.299f * float(face[iu1*3]) + 0.587f * float(face[iu1*3+1]) + 0.114f * float(face[iu1*3+2]);
+            float yd1 = 0.299f * float(face[id1*3]) + 0.587f * float(face[id1*3+1]) + 0.114f * float(face[id1*3+2]);
+            float yl1 = 0.299f * float(face[il1*3]) + 0.587f * float(face[il1*3+1]) + 0.114f * float(face[il1*3+2]);
+            float yr1 = 0.299f * float(face[ir1*3]) + 0.587f * float(face[ir1*3+1]) + 0.114f * float(face[ir1*3+2]);
+            float yu2 = 0.299f * float(face[iu2*3]) + 0.587f * float(face[iu2*3+1]) + 0.114f * float(face[iu2*3+2]);
+            float yd2 = 0.299f * float(face[id2*3]) + 0.587f * float(face[id2*3+1]) + 0.114f * float(face[id2*3+2]);
+            float yl2 = 0.299f * float(face[il2*3]) + 0.587f * float(face[il2*3+1]) + 0.114f * float(face[il2*3+2]);
+            float yr2 = 0.299f * float(face[ir2*3]) + 0.587f * float(face[ir2*3+1]) + 0.114f * float(face[ir2*3+2]);
+            float blur1 = 0.25f * (yu1 + yd1 + yl1 + yr1);
+            float blur2 = 0.25f * (yu2 + yd2 + yl2 + yr2);
+            float detail = 0.65f * (yc - blur1) + 0.35f * (yc - blur2);
+            float delta = clamp(detail * cas_strength, -0.14f, 0.14f);
             fr = clamp(fr + delta, 0.0f, 1.0f);
             fg = clamp(fg + delta, 0.0f, 1.0f);
             fb = clamp(fb + delta, 0.0f, 1.0f);

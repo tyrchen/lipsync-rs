@@ -22,7 +22,7 @@ pub mod error;
 pub use engine::{LipSyncEngine, ModelPaths, RenderStats};
 pub use error::{EngineError, Result};
 pub use lipsync_rs_core::{
-    AvatarManifest, EngineKind, EnhanceMode, GuidanceSchedule, OutputSpec, PipLayout,
+    AvatarManifest, EngineKind, EnhanceMode, GuidanceSchedule, MaskMode, OutputSpec, PipLayout,
     ReferenceFramePolicy, RenderConfig, SamplerKind, VideoCodec,
 };
 pub use lipsync_rs_runtime::NaxPolicy;

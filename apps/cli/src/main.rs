@@ -11,8 +11,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use lipsync_rs_core::{
-    EngineKind, EnhanceMode, GuidanceSchedule, OutputSpec, PipLayout, ReferenceFramePolicy,
-    RenderConfig, SamplerKind, VideoCodec,
+    EngineKind, EnhanceMode, GuidanceSchedule, MaskMode, OutputSpec, PipLayout,
+    ReferenceFramePolicy, RenderConfig, SamplerKind, VideoCodec,
 };
 use lipsync_rs_engine::{LipSyncEngine, ModelPaths, PrepareAvatarOptions};
 use lipsync_rs_loader::{inspect_safetensors_header, repo_spec_for, resolve_repo_files};
@@ -110,6 +110,32 @@ impl From<CliRefPolicy> for ReferenceFramePolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliPreset {
+    /// Standard engine default.
+    Default,
+    /// Calm technical-narration preset: compact mouth mask (preserves HD chin), damped lips
+    /// (`0.72`), 3-frame temporal smoothing (`0.18`), PiP head stabilization (`0.80`), crisp CAS.
+    TechTalk,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliMaskMode {
+    /// Full lower-face jawline polygon (cheeks + mouth + chin).
+    Full,
+    /// Tight mouth-and-upper-chin mask preserving original HD chin contour and cheeks.
+    Compact,
+}
+
+impl From<CliMaskMode> for MaskMode {
+    fn from(value: CliMaskMode) -> Self {
+        match value {
+            CliMaskMode::Full => Self::FullJaw,
+            CliMaskMode::Compact => Self::CompactMouth,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Verify Apple Silicon GPU, M5 NAX metallib availability, and unified memory limits.
@@ -193,6 +219,30 @@ enum Command {
         /// Optional override for LatentSync `latentsync_unet_mlx.safetensors`.
         #[arg(long)]
         latentsync_unet: Option<PathBuf>,
+        /// Optional override for Core ML GFPGAN 512px enhancer (`GFPGAN.mlmodelc` / `.mlpackage`).
+        #[arg(long)]
+        gfpgan_model: Option<PathBuf>,
+        /// High-level style preset (`default` or `tech-talk`).
+        #[arg(long, value_enum, default_value_t = CliPreset::Default)]
+        preset: CliPreset,
+        /// Lower-face blend mask (`full` or `compact` mouth-focused preserving HD chin).
+        #[arg(long, value_enum)]
+        mask_mode: Option<CliMaskMode>,
+        /// Lip-motion amplitude scaling (`0.0..=1.0`; e.g., `0.72` for calm narration).
+        #[arg(long)]
+        lip_intensity: Option<f32>,
+        /// 3-frame temporal smoothing on audio conditioning (`0.0..=0.45`; e.g., `0.18`).
+        #[arg(long)]
+        temporal_smooth: Option<f32>,
+        /// PiP damped head stabilization (`0.0..=1.0`; e.g., `0.80` removes 80% head tilt/sway).
+        #[arg(long)]
+        stabilize: Option<f32>,
+        /// Enable native Core ML (ANE/GPU) GFPGAN 512px face restoration on MuseTalk output.
+        #[arg(long)]
+        gfpgan: bool,
+        /// GFPGAN blend weight (`0.0..=1.0`, default `0.85`).
+        #[arg(long, default_value_t = 0.85)]
+        gfpgan_blend: f32,
         /// PiP framing: `full`, `circle:<diameter>`, or `rounded:<W>x<H>:<radius>`.
         #[arg(long, default_value = "full")]
         pip: String,
@@ -444,6 +494,14 @@ fn main() -> Result<()> {
             whisper,
             musetalk_unet,
             latentsync_unet,
+            gfpgan_model,
+            preset,
+            mask_mode,
+            lip_intensity,
+            temporal_smooth,
+            stabilize,
+            gfpgan,
+            gfpgan_blend,
             pip,
             codec,
             steps,
@@ -468,6 +526,9 @@ fn main() -> Result<()> {
             if let Some(p) = latentsync_unet {
                 paths.latentsync_unet = Some(p);
             }
+            if let Some(p) = gfpgan_model {
+                paths.gfpgan_coreml = Some(p);
+            }
 
             let layout = parse_pip_layout(&pip)?;
             let resolved_codec = match codec {
@@ -478,11 +539,35 @@ fn main() -> Result<()> {
             let output_spec = OutputSpec::new(layout, resolved_codec);
 
             let engine_kind: EngineKind = cli_engine.into();
-            let mut render_cfg = match engine_kind {
-                EngineKind::MuseTalkV15 => RenderConfig::musetalk_default(),
-                EngineKind::LatentSyncV16 => RenderConfig::latentsync_default(),
+            let mut render_cfg = match (engine_kind, preset) {
+                (EngineKind::MuseTalkV15, CliPreset::TechTalk) => {
+                    RenderConfig::musetalk_tech_talk()
+                }
+                (EngineKind::MuseTalkV15, CliPreset::Default) => RenderConfig::musetalk_default(),
+                (EngineKind::LatentSyncV16, CliPreset::TechTalk) => {
+                    let mut c = RenderConfig::latentsync_default();
+                    c.lip_intensity = 0.78;
+                    c.temporal_smooth = 0.12;
+                    c.stabilize = 0.80;
+                    c
+                }
+                (EngineKind::LatentSyncV16, CliPreset::Default) => {
+                    RenderConfig::latentsync_default()
+                }
             };
             render_cfg.seed = seed;
+            if let Some(mm) = mask_mode {
+                render_cfg.mask_mode = mm.into();
+            }
+            if let Some(li) = lip_intensity {
+                render_cfg.lip_intensity = li;
+            }
+            if let Some(ts) = temporal_smooth {
+                render_cfg.temporal_smooth = ts;
+            }
+            if let Some(st) = stabilize {
+                render_cfg.stabilize = st;
+            }
             if let Some(s) = steps {
                 render_cfg.steps = s;
             }
@@ -497,7 +582,12 @@ fn main() -> Result<()> {
             if let Some(rp) = ref_policy {
                 render_cfg.reference_policy = rp.into();
             }
-            if let Some(strength) = cas {
+            if gfpgan {
+                render_cfg.enhance = EnhanceMode::GfpganCoreMl {
+                    blend: gfpgan_blend,
+                    cas_strength: cas.unwrap_or(0.25),
+                };
+            } else if let Some(strength) = cas {
                 render_cfg.enhance = if strength > 0.0 {
                     EnhanceMode::LumaCas { strength }
                 } else {

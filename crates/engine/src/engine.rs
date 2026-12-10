@@ -1,5 +1,6 @@
 //! Unified [`LipSyncEngine`] facade managing shared VAE + Whisper weights, lazy engine
-//! loading, `.avatar` preparation, and end-to-end GPU VideoToolbox rendering.
+//! loading, optional native Core ML GFPGAN 512px face restoration, `.avatar` preparation,
+//! and end-to-end GPU VideoToolbox rendering.
 
 use std::{
     path::{Path, PathBuf},
@@ -7,10 +8,12 @@ use std::{
     time::Instant,
 };
 
+use half::f16;
 use lipsync_rs_audio::{WhisperEncoder, load_wav_16k_mono};
 use lipsync_rs_core::{
     AvatarManifest, EngineKind, EnhanceMode, OutputSpec, ReferenceFramePolicy, RenderConfig,
 };
+use lipsync_rs_coreml_face::GfpganCoreMlEnhancer;
 use lipsync_rs_latentsync::{
     DEFAULT_CHUNK_FRAMES, LatentSyncPipeline, LatentSyncSampleConfig, LatentSyncUnet3d,
 };
@@ -19,7 +22,7 @@ use lipsync_rs_runtime::{MemorySnapshot, NaxPolicy, RuntimeSession};
 use lipsync_rs_vae::AutoencoderKl;
 use lipsync_rs_video::{
     LoadedAvatar, PrepareAvatarOptions, VideoWriter, compose_frame_rgba, output_dimensions,
-    prepare_avatar,
+    prepare_avatar, resize_rgb_bilinear, scale_affine_out, upscale_mask_2x_f16,
 };
 use mlx_rs::{
     Array,
@@ -33,7 +36,7 @@ use tracing::info;
 
 use crate::error::{EngineError, Result};
 
-/// File paths to local safetensors model weights for `LipSyncEngine`.
+/// File paths to local safetensors and Core ML model weights for `LipSyncEngine`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPaths {
@@ -45,15 +48,19 @@ pub struct ModelPaths {
     pub musetalk_unet: Option<PathBuf>,
     /// Optional LatentSync 1.6 3D U-Net safetensors file (`latentsync_unet_mlx.safetensors`).
     pub latentsync_unet: Option<PathBuf>,
+    /// Optional Core ML GFPGAN 512px enhancer (`GFPGAN.mlmodelc` or `GFPGAN.mlpackage`).
+    #[serde(default)]
+    pub gfpgan_coreml: Option<PathBuf>,
 }
 
 impl ModelPaths {
     /// Discovers standard model files under a unified models root directory containing
-    /// `musetalk-1.5-fp16/` and/or `latentsync-1.6/`.
+    /// `musetalk-1.5-fp16/`, `latentsync-1.6/`, and/or `gfpgan-coreml/`.
     #[must_use]
     pub fn discover(models_root: &Path) -> Self {
         let mt_dir = models_root.join("musetalk-1.5-fp16");
         let ls_dir = models_root.join("latentsync-1.6");
+        let gfp_dir = models_root.join("gfpgan-coreml");
 
         let vae_mt = mt_dir.join("vae.safetensors");
         let vae_ls = ls_dir.join("vae_mlx.safetensors");
@@ -78,11 +85,22 @@ impl ModelPaths {
         let ls_unet = ls_dir.join("latentsync_unet_mlx.safetensors");
         let latentsync_unet = ls_unet.exists().then_some(ls_unet);
 
+        let gfp_c = gfp_dir.join("GFPGAN.mlmodelc");
+        let gfp_p = gfp_dir.join("GFPGAN.mlpackage");
+        let gfpgan_coreml = if gfp_c.exists() {
+            Some(gfp_c)
+        } else if gfp_p.exists() {
+            Some(gfp_p)
+        } else {
+            None
+        };
+
         Self {
             vae_safetensors,
             whisper_safetensors,
             musetalk_unet,
             latentsync_unet,
+            gfpgan_coreml,
         }
     }
 }
@@ -112,7 +130,8 @@ pub struct RenderStats {
 }
 
 /// Unified Apple Silicon lip-sync engine supporting both MuseTalk 1.5 V2 and LatentSync 1.6
-/// over a single shared VAE + Whisper instance.
+/// over a single shared VAE + Whisper instance, plus optional native Core ML GFPGAN 512px
+/// enhancement.
 ///
 /// Because MLX `Array` is `!Send`, instantiate and keep `LipSyncEngine` on a single dedicated
 /// GPU worker thread (as `lipsync-rs-server` does via its GPU Actor).
@@ -124,11 +143,12 @@ pub struct LipSyncEngine {
     whisper: Rc<WhisperEncoder>,
     musetalk: Option<MuseTalkPipeline>,
     latentsync: Option<LatentSyncPipeline>,
+    gfpgan: Option<GfpganCoreMlEnhancer>,
 }
 
 impl LipSyncEngine {
     /// Initializes the Apple Silicon Metal runtime and loads the shared `sd-vae-ft-mse` and
-    /// `whisper-tiny` encoders (~175 MiB total). Engine U-Nets load lazily on first use.
+    /// `whisper-tiny` encoders (~175 MiB total). Engine U-Nets and GFPGAN load lazily on first use.
     ///
     /// # Errors
     ///
@@ -144,6 +164,7 @@ impl LipSyncEngine {
             whisper,
             musetalk: None,
             latentsync: None,
+            gfpgan: None,
         })
     }
 
@@ -166,13 +187,14 @@ impl LipSyncEngine {
         out
     }
 
-    /// Drops loaded U-Net weights and clears the MLX allocator cache to reclaim unified memory
-    /// while keeping the lightweight shared VAE + Whisper ready.
+    /// Drops loaded U-Net and GFPGAN weights and clears the MLX allocator cache to reclaim
+    /// unified memory while keeping the lightweight shared VAE + Whisper ready.
     pub fn unload_unets(&mut self) {
         self.musetalk = None;
         self.latentsync = None;
+        self.gfpgan = None;
         let _ = mlx_rs::memory::clear_cache();
-        info!("unloaded U-Net weights and cleared MLX cache");
+        info!("unloaded U-Net/enhancer weights and cleared MLX cache");
     }
 
     /// Runs offline Core ML face tracking and streaming VAE pre-encoding on `source_video`,
@@ -274,7 +296,7 @@ impl LipSyncEngine {
         })
     }
 
-    fn ensure_musetalk(&mut self) -> Result<&MuseTalkPipeline> {
+    fn ensure_musetalk(&mut self) -> Result<()> {
         if self.musetalk.is_none() {
             let unet_path = self.paths.musetalk_unet.as_ref().ok_or_else(|| {
                 EngineError::MissingModelWeights {
@@ -289,15 +311,10 @@ impl LipSyncEngine {
                 Rc::clone(&self.whisper),
             ));
         }
-        self.musetalk
-            .as_ref()
-            .ok_or_else(|| EngineError::MissingModelWeights {
-                engine: "MuseTalk 1.5",
-                expected: PathBuf::from("musetalk-1.5-fp16/unet.safetensors"),
-            })
+        Ok(())
     }
 
-    fn ensure_latentsync(&mut self) -> Result<&LatentSyncPipeline> {
+    fn ensure_latentsync(&mut self) -> Result<()> {
         if self.latentsync.is_none() {
             let unet_path = self.paths.latentsync_unet.as_ref().ok_or_else(|| {
                 EngineError::MissingModelWeights {
@@ -312,12 +329,21 @@ impl LipSyncEngine {
                 Rc::clone(&self.whisper),
             ));
         }
-        self.latentsync
-            .as_ref()
-            .ok_or_else(|| EngineError::MissingModelWeights {
-                engine: "LatentSync 1.6",
-                expected: PathBuf::from("latentsync-1.6/latentsync_unet_mlx.safetensors"),
-            })
+        Ok(())
+    }
+
+    fn ensure_gfpgan(&mut self) -> Result<()> {
+        if self.gfpgan.is_none() {
+            let path = self.paths.gfpgan_coreml.as_ref().ok_or_else(|| {
+                EngineError::MissingModelWeights {
+                    engine: "GFPGAN Core ML",
+                    expected: PathBuf::from("gfpgan-coreml/GFPGAN.mlmodelc"),
+                }
+            })?;
+            info!(path = %path.display(), "loading Core ML GFPGAN 512px face enhancer");
+            self.gfpgan = Some(GfpganCoreMlEnhancer::load(path)?);
+        }
+        Ok(())
     }
 
     fn render_musetalk(
@@ -339,13 +365,41 @@ impl LipSyncEngine {
         let fps = avatar.manifest().fps.get();
         let bg_w = avatar.manifest().width.get();
         let bg_h = avatar.manifest().height.get();
+        let anchor = avatar.anchor_pose();
+
+        let gfpgan_opts = match config.enhance {
+            EnhanceMode::GfpganCoreMl {
+                blend,
+                cas_strength,
+            } => Some((blend, cas_strength)),
+            _ => None,
+        };
         let cas_strength = match config.enhance {
             EnhanceMode::LumaCas { strength } => strength,
+            EnhanceMode::GfpganCoreMl { cas_strength, .. } => cas_strength,
             _ => 0.0,
         };
 
-        let pipe = self.ensure_musetalk()?;
-        let audio_cond = pipe.encode_audio_16k(samples_16k, fps)?;
+        self.ensure_musetalk()?;
+        if gfpgan_opts.is_some() {
+            self.ensure_gfpgan()?;
+        }
+
+        let pipe = self
+            .musetalk
+            .as_ref()
+            .ok_or_else(|| EngineError::MissingModelWeights {
+                engine: "MuseTalk 1.5",
+                expected: PathBuf::from("musetalk-1.5-fp16/unet.safetensors"),
+            })?;
+        let gfpgan = self.gfpgan.as_ref();
+
+        let audio_cond = pipe.encode_audio_16k_tuned(
+            samples_16k,
+            fps,
+            config.lip_intensity,
+            config.temporal_smooth,
+        )?;
         let total_frames = audio_cond.shape()[0] as usize;
 
         let mut start = 0;
@@ -366,19 +420,44 @@ impl LipSyncEngine {
 
             for (bi, &src_i32) in batch_indices.iter().enumerate() {
                 let src_idx = src_i32 as usize;
-                let face = faces.index((bi as i32, .., .., ..));
-                let jaw_mask = avatar.jaw_mask_256(src_idx);
-                let rgba = compose_frame_rgba(
-                    avatar.bg_frame_rgb24(src_idx),
-                    bg_w,
-                    bg_h,
-                    &face,
-                    &jaw_mask,
-                    avatar.affine_256(src_idx),
-                    avatar.bbox(src_idx),
-                    cas_strength,
-                    output_spec.layout,
-                )?;
+                let face_256 = faces.index((bi as i32, .., .., ..));
+                let mask_256 = avatar.mask_256(src_idx, config.mask_mode);
+                let m256 = avatar.affine_256(src_idx);
+
+                let rgba = if let (Some((blend, _)), Some(enhancer)) = (gfpgan_opts, gfpgan) {
+                    let face_512 = enhance_face_256_to_512_f16(&face_256, enhancer, blend)?;
+                    let mask_512 = upscale_mask_2x_f16(&mask_256)?;
+                    let m512 = scale_affine_out(m256, 2.0, 2.0);
+                    compose_frame_rgba(
+                        avatar.bg_frame_rgb24(src_idx),
+                        bg_w,
+                        bg_h,
+                        &face_512,
+                        &mask_512,
+                        m512,
+                        m256,
+                        avatar.bbox(src_idx),
+                        anchor,
+                        config.stabilize,
+                        cas_strength,
+                        output_spec.layout,
+                    )?
+                } else {
+                    compose_frame_rgba(
+                        avatar.bg_frame_rgb24(src_idx),
+                        bg_w,
+                        bg_h,
+                        &face_256,
+                        &mask_256,
+                        m256,
+                        m256,
+                        avatar.bbox(src_idx),
+                        anchor,
+                        config.stabilize,
+                        cas_strength,
+                        output_spec.layout,
+                    )?
+                };
                 writer.write_rgba_frame(&rgba)?;
             }
             start = end;
@@ -405,6 +484,7 @@ impl LipSyncEngine {
         let fps = avatar.manifest().fps.get();
         let bg_w = avatar.manifest().width.get();
         let bg_h = avatar.manifest().height.get();
+        let anchor = avatar.anchor_pose();
         let cas_strength = match config.enhance {
             EnhanceMode::LumaCas { strength } => strength,
             _ => 0.0,
@@ -418,8 +498,20 @@ impl LipSyncEngine {
             vae_micro_batch: config.vae_decode_batch as usize,
         };
 
-        let pipe = self.ensure_latentsync()?;
-        let audio_cond = pipe.encode_audio_16k(samples_16k, fps)?;
+        self.ensure_latentsync()?;
+        let pipe = self
+            .latentsync
+            .as_ref()
+            .ok_or_else(|| EngineError::MissingModelWeights {
+                engine: "LatentSync 1.6",
+                expected: PathBuf::from("latentsync-1.6/latentsync_unet_mlx.safetensors"),
+            })?;
+        let audio_cond = pipe.encode_audio_16k_tuned(
+            samples_16k,
+            fps,
+            config.lip_intensity,
+            config.temporal_smooth,
+        )?;
         let total_frames = audio_cond.shape()[0] as usize;
         let shared_noise = LatentSyncPipeline::sample_shared_noise(config.seed, 64)?;
 
@@ -463,7 +555,10 @@ impl LipSyncEngine {
                     &face,
                     avatar.paste_mask_512(),
                     avatar.affine_512(src_idx),
+                    avatar.affine_256(src_idx),
                     avatar.bbox(src_idx),
+                    anchor,
+                    config.stabilize,
                     cas_strength,
                     output_spec.layout,
                 )?;
@@ -473,4 +568,39 @@ impl LipSyncEngine {
         }
         Ok(total_frames)
     }
+}
+
+/// Runs native Core ML GFPGAN 512px restoration on a `[256, 256, 3]` FP16 face in `[0, 1]` and
+/// blends the restored 512x512 RGB output with a bilinearly upscaled 512x512 copy of the input.
+fn enhance_face_256_to_512_f16(
+    face_256_f16: &Array,
+    enhancer: &GfpganCoreMlEnhancer,
+    blend: f32,
+) -> Result<Array> {
+    face_256_f16.eval()?;
+    let rgb256: Vec<u8> = face_256_f16
+        .as_slice::<f16>()
+        .iter()
+        .map(|v| (v.to_f32().clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect();
+    let gfp512 = enhancer.enhance_rgb24_to_512(&rgb256, 256, 256)?;
+
+    let inv = 1.0_f32 / 255.0_f32;
+    let out_f16: Vec<f16> = if blend >= 1.0 - 1e-4 {
+        gfp512
+            .into_iter()
+            .map(|v| f16::from_f32(f32::from(v) * inv))
+            .collect()
+    } else {
+        let base512 = resize_rgb_bilinear(&rgb256, 256, 256, 512, 512);
+        let k = blend.clamp(0.0, 1.0);
+        let ik = 1.0 - k;
+        gfp512
+            .iter()
+            .zip(base512.iter())
+            .map(|(&g, &b)| f16::from_f32((f32::from(g) * k + f32::from(b) * ik) * inv))
+            .collect()
+    };
+
+    Ok(Array::from_slice(&out_f16, &[512, 512, 3]))
 }

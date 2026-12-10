@@ -76,6 +76,19 @@ impl ModelLicense {
     }
 }
 
+/// Lower-face blending mask scope for MuseTalk 1.5 V2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MaskMode {
+    /// Full lower-face jawline polygon (cheeks + mouth + chin).
+    #[default]
+    FullJaw,
+    /// Tight mouth + upper-chin mask preserving the source video's original high-resolution chin
+    /// contour and cheek expression (recommended for calm technical narration).
+    CompactMouth,
+}
+
 /// Post-generation face enhancement mode applied before inverse-affine paste-back.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "mode")]
@@ -83,11 +96,20 @@ impl ModelLicense {
 pub enum EnhanceMode {
     /// No sharpening or super-resolution.
     None,
-    /// Lightweight luma-only Contrast Adaptive / Unsharp sharpening (0.0..=1.5).
-    /// Validated in `clade:RES-176` (`strength = 0.7`) to sharpen MuseTalk 256px lips cleanly.
+    /// Lightweight dual-radius luma-only Contrast Adaptive sharpening (`0.0..=1.5`).
+    /// Validated in `clade:RES-176` (`strength = 0.7..=0.85`) to sharpen MuseTalk 256px lips.
     LumaCas {
-        /// Sharpening gain on luma channel `Y` (recommended `0.6..=0.8`).
+        /// Sharpening gain on luma channel `Y` (recommended `0.6..=0.9`).
         strength: f32,
+    },
+    /// Native Apple Core ML (ANE/GPU) GFPGAN 512x512 blind face restoration blended with the
+    /// upscaled MuseTalk output for crisp lower-lip, teeth, and chin detail.
+    GfpganCoreMl {
+        /// Restoration blend weight (`0.0..=1.0`, recommended `0.80..=0.95`).
+        blend: f32,
+        /// Optional subtle post-GFPGAN luma CAS strength (`0.0..=1.0`).
+        #[serde(default)]
+        cas_strength: f32,
     },
 }
 
@@ -102,7 +124,7 @@ impl EnhanceMode {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::InvalidParameter`] if `strength` is non-finite or outside `0.0..=1.5`.
+    /// Returns [`CoreError::InvalidParameter`] if parameters are non-finite or out of range.
     pub fn validate(self) -> Result<()> {
         match self {
             Self::None => Ok(()),
@@ -112,6 +134,26 @@ impl EnhanceMode {
                         name: "enhance.strength",
                         value: strength,
                         range: "0.0..=1.5",
+                    });
+                }
+                Ok(())
+            }
+            Self::GfpganCoreMl {
+                blend,
+                cas_strength,
+            } => {
+                if !blend.is_finite() || !(0.0..=1.0).contains(&blend) {
+                    return Err(CoreError::InvalidParameter {
+                        name: "enhance.blend",
+                        value: blend,
+                        range: "0.0..=1.0",
+                    });
+                }
+                if !cas_strength.is_finite() || !(0.0..=1.0).contains(&cas_strength) {
+                    return Err(CoreError::InvalidParameter {
+                        name: "enhance.cas_strength",
+                        value: cas_strength,
+                        range: "0.0..=1.0",
                     });
                 }
                 Ok(())
@@ -234,6 +276,10 @@ pub enum ReferenceFramePolicy {
     SameTimestampFrame,
 }
 
+fn default_lip_intensity() -> f32 {
+    1.0
+}
+
 /// Validated rendering configuration shared across CLI, server, and embedded Rust callers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,12 +297,27 @@ pub struct RenderConfig {
     pub guidance: GuidanceSchedule,
     /// Reference frame policy (used by LatentSync 1.6).
     pub reference_policy: ReferenceFramePolicy,
-    /// Post-generation face sharpening / enhancement.
+    /// Post-generation face sharpening / super-resolution enhancement.
     pub enhance: EnhanceMode,
     /// Deterministic RNG seed for reproducible diffusion noise.
     pub seed: u64,
     /// Maximum frames decoded per VAE streaming micro-batch (`1..=8`).
     pub vae_decode_batch: u32,
+    /// Blending mask scope (`CompactMouth` preserves original chin & cheeks).
+    #[serde(default)]
+    pub mask_mode: MaskMode,
+    /// Lip-motion amplitude scaling (`0.0..=1.0`, interpolates audio features toward silence
+    /// to damp overly exaggerated mouth opening; `0.65..=0.80` recommended for tech talks).
+    #[serde(default = "default_lip_intensity")]
+    pub lip_intensity: f32,
+    /// Symmetric 3-frame temporal smoothing weight on audio conditioning (`0.0..=0.45`,
+    /// applies `[w, 1-2w, w]` to eliminate abrupt single-frame mouth pops).
+    #[serde(default)]
+    pub temporal_smooth: f32,
+    /// Damped head stabilization strength for PiP overlays (`0.0..=1.0`; `0.75` removes 75%
+    /// of head roll/sway while preserving natural subtle micro-motion).
+    #[serde(default)]
+    pub stabilize: f32,
 }
 
 impl RenderConfig {
@@ -284,6 +345,32 @@ impl RenderConfig {
             enhance: EnhanceMode::LumaCas { strength: 0.7 },
             seed: 1247,
             vae_decode_batch: 4,
+            mask_mode: MaskMode::FullJaw,
+            lip_intensity: 1.0,
+            temporal_smooth: 0.0,
+            stabilize: 0.0,
+        }
+    }
+
+    /// Creates the calm "tech-talk" preset for MuseTalk 1.5 V2: compact mouth mask (preserving
+    /// original HD chin & cheeks), damped lip amplitude (`0.72`), gentle 3-frame temporal
+    /// smoothing (`0.18`), PiP head stabilization (`0.80`), and crisp dual-radius CAS (`0.85`).
+    #[must_use]
+    pub fn musetalk_tech_talk() -> Self {
+        Self {
+            engine: EngineKind::MuseTalkV15,
+            resolution: EngineKind::MuseTalkV15.native_resolution(),
+            steps: 1,
+            sampler: SamplerKind::Ddim,
+            guidance: GuidanceSchedule::Fixed { scale: 1.0 },
+            reference_policy: ReferenceFramePolicy::SameTimestampFrame,
+            enhance: EnhanceMode::LumaCas { strength: 0.85 },
+            seed: 1247,
+            vae_decode_batch: 4,
+            mask_mode: MaskMode::CompactMouth,
+            lip_intensity: 0.72,
+            temporal_smooth: 0.18,
+            stabilize: 0.80,
         }
     }
 
@@ -314,6 +401,10 @@ impl RenderConfig {
             enhance: EnhanceMode::None,
             seed: 1247,
             vae_decode_batch: 2,
+            mask_mode: MaskMode::FullJaw,
+            lip_intensity: 1.0,
+            temporal_smooth: 0.0,
+            stabilize: 0.0,
         }
     }
 
@@ -358,6 +449,28 @@ impl RenderConfig {
         }
 
         self.enhance.validate()?;
+
+        if !self.lip_intensity.is_finite() || !(0.0..=1.0).contains(&self.lip_intensity) {
+            return Err(CoreError::InvalidParameter {
+                name: "lip_intensity",
+                value: self.lip_intensity,
+                range: "0.0..=1.0",
+            });
+        }
+        if !self.temporal_smooth.is_finite() || !(0.0..=0.45).contains(&self.temporal_smooth) {
+            return Err(CoreError::InvalidParameter {
+                name: "temporal_smooth",
+                value: self.temporal_smooth,
+                range: "0.0..=0.45",
+            });
+        }
+        if !self.stabilize.is_finite() || !(0.0..=1.0).contains(&self.stabilize) {
+            return Err(CoreError::InvalidParameter {
+                name: "stabilize",
+                value: self.stabilize,
+                range: "0.0..=1.0",
+            });
+        }
 
         let max_vae_batch = match self.engine {
             EngineKind::MuseTalkV15 => 8,

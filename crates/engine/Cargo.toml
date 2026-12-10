@@ -9,8 +9,10 @@ repository.workspace = true
 description = "Unified Apple Silicon lip-sync engine facade combining MuseTalk 1.5 V2, LatentSync 1.6, Core ML avatar preparation, and GPU VideoToolbox rendering."
 
 [dependencies]
+half.workspace = true
 lipsync-rs-audio.workspace = true
 lipsync-rs-core.workspace = true
+lipsync-rs-coreml-face.workspace = true
 lipsync-rs-latentsync.workspace = true
 lipsync-rs-loader.workspace = true
 lipsync-rs-musetalk.workspace = true

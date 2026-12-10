@@ -6,7 +6,9 @@
 
 use std::{path::Path, rc::Rc};
 
-use lipsync_rs_audio::{WhisperEncoder, apply_musetalk_pe, slice_musetalk_chunks};
+use lipsync_rs_audio::{
+    WhisperEncoder, apply_musetalk_pe, damp_and_smooth_audio_chunks, slice_musetalk_chunks,
+};
 use lipsync_rs_vae::{AutoencoderKl, DEFAULT_MICRO_BATCH_256};
 use mlx_rs::{
     Array, Dtype,
@@ -78,8 +80,33 @@ impl MuseTalkPipeline {
     ///
     /// Propagates [`lipsync_rs_audio::AudioError`].
     pub fn encode_audio_16k(&self, samples_16k: &[f32], fps: u32) -> Result<Array> {
+        self.encode_audio_16k_tuned(samples_16k, fps, 1.0, 0.0)
+    }
+
+    /// Encodes 16 kHz mono PCM with optional lip-motion amplitude damping (`lip_intensity` in
+    /// `0.0..=1.0`) and 3-frame temporal smoothing (`temporal_smooth` in `0.0..=0.45`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`lipsync_rs_audio::AudioError`].
+    pub fn encode_audio_16k_tuned(
+        &self,
+        samples_16k: &[f32],
+        fps: u32,
+        lip_intensity: f32,
+        temporal_smooth: f32,
+    ) -> Result<Array> {
         let stacked = self.whisper.encode_pcm_16k(samples_16k)?;
-        let chunks = slice_musetalk_chunks(&stacked, samples_16k.len(), fps, 2, 2)?;
+        let mut chunks = slice_musetalk_chunks(&stacked, samples_16k.len(), fps, 2, 2)?;
+        if lip_intensity < 1.0 - 1e-4 || temporal_smooth > 1e-4 {
+            let silence_pcm = vec![0.0_f32; 16_000];
+            let sil_stacked = self.whisper.encode_pcm_16k(&silence_pcm)?;
+            let sil_chunks = slice_musetalk_chunks(&sil_stacked, silence_pcm.len(), fps, 2, 2)?;
+            let mid = (sil_chunks.shape()[0] / 2).max(0);
+            let sil_ref = sil_chunks.index((mid..mid + 1, .., ..));
+            chunks =
+                damp_and_smooth_audio_chunks(&chunks, &sil_ref, lip_intensity, temporal_smooth)?;
+        }
         let with_pe = apply_musetalk_pe(&chunks)?;
         with_pe.eval()?;
         Ok(with_pe)

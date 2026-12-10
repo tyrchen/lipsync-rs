@@ -1,5 +1,6 @@
 //! Single-pass GPU Metal compositor fusing inverse-affine face paste-back, feathered jawline
-//! blending, luma CAS detail boost, and circular/rounded-rect RGBA PiP framing.
+//! blending, dual-radius luma CAS detail boost, damped PiP head stabilization, and
+//! circular/rounded-rect RGBA PiP framing.
 
 use half::f16;
 use lipsync_rs_core::{AffineMatrix2x3, PipLayout};
@@ -7,8 +8,12 @@ use lipsync_rs_kernels::{PipKernelMode, warp_affine_jaw_cas_pip_rgba};
 use mlx_rs::Array;
 
 use crate::{
+    avatar_store::AnchorPose,
     error::Result,
-    geometry::{compose_affine, resize_rgb_bilinear},
+    geometry::{
+        apply_affine, compose_affine, resize_mask_bilinear, resize_rgb_bilinear,
+        warp_affine_rgb_bilinear,
+    },
 };
 
 /// Computes the output `(width, height)` in pixels for `layout` given source frame dimensions.
@@ -22,15 +27,39 @@ pub const fn output_dimensions(src_w: u32, src_h: u32, layout: PipLayout) -> (u3
     }
 }
 
+/// Upscales a `[H, W]` FP16 mask array to `[2H, 2W]` FP16 via bilinear interpolation (used when
+/// pairing 256x256 avatar masks with 512x512 Core ML GFPGAN enhanced faces).
+///
+/// # Errors
+///
+/// Propagates MLX evaluation errors.
+pub fn upscale_mask_2x_f16(mask_f16: &Array) -> Result<Array> {
+    mask_f16.eval()?;
+    let s = mask_f16.shape();
+    let (h, w) = (s[0] as u32, s[1] as u32);
+    let src_f32: Vec<f32> = mask_f16
+        .as_slice::<f16>()
+        .iter()
+        .map(|v| v.to_f32())
+        .collect();
+    let up = resize_mask_bilinear(&src_f32, w, h, w * 2, h * 2);
+    let up_f16: Vec<f16> = up.into_iter().map(f16::from_f32).collect();
+    Ok(Array::from_slice(
+        &up_f16,
+        &[(h * 2) as i32, (w * 2) as i32],
+    ))
+}
+
 /// Composites one generated face (`[FH, FW, 3]` FP16 RGB in `[0, 1]`) onto its background
 /// `RGB24` frame using the custom Metal kernel, returning tightly-packed `RGBA8` pixels ready
 /// for [`crate::VideoWriter::write_rgba_frame`].
 ///
 /// - For [`PipLayout::FullFrame`], blends directly onto the full-resolution source frame.
-/// - For [`PipLayout::Circle`] / [`PipLayout::RoundedRect`], crops a centered head-and-shoulders
-///   window around `face_bbox`, updates the affine matrix analytically so the GPU kernel samples
-///   directly at output resolution with zero double-resampling of the generated face, and emits an
-///   anti-aliased alpha channel.
+/// - For [`PipLayout::Circle`] / [`PipLayout::RoundedRect`], crops a head-and-shoulders window with
+///   optional damped head stabilization (`stabilize` in `0.0..=1.0`, counter-rotating excess head
+///   tilt and stabilizing PiP framing), updates the affine matrix analytically so the GPU kernel
+///   samples directly at output resolution with zero double-resampling of the generated face, and
+///   emits an anti-aliased alpha channel.
 ///
 /// # Errors
 ///
@@ -43,7 +72,10 @@ pub fn compose_frame_rgba(
     face_rgb_01_f16: &Array,
     jaw_mask_f16: &Array,
     m_bg_to_face: AffineMatrix2x3,
+    m_bg_to_256: AffineMatrix2x3,
     face_bbox: [f32; 4],
+    anchor_pose: AnchorPose,
+    stabilize: f32,
     cas_strength: f32,
     layout: PipLayout,
 ) -> Result<Vec<u8>> {
@@ -57,8 +89,17 @@ pub fn compose_frame_rgba(
         ),
         PipLayout::Circle { diameter } => {
             let d = diameter.get();
-            let (cropped_rgb, m_out_to_bg) =
-                crop_head_window(bg_rgb24, bg_w, bg_h, face_bbox, d, d);
+            let (cropped_rgb, m_out_to_bg) = crop_head_window_stabilized(
+                bg_rgb24,
+                bg_w,
+                bg_h,
+                m_bg_to_256,
+                face_bbox,
+                anchor_pose,
+                stabilize,
+                d,
+                d,
+            );
             let m_out_to_face = compose_affine(m_bg_to_face, m_out_to_bg);
             (
                 d,
@@ -76,8 +117,17 @@ pub fn compose_frame_rgba(
             radius,
         } => {
             let (ow, oh) = (width.get(), height.get());
-            let (cropped_rgb, m_out_to_bg) =
-                crop_head_window(bg_rgb24, bg_w, bg_h, face_bbox, ow, oh);
+            let (cropped_rgb, m_out_to_bg) = crop_head_window_stabilized(
+                bg_rgb24,
+                bg_w,
+                bg_h,
+                m_bg_to_256,
+                face_bbox,
+                anchor_pose,
+                stabilize,
+                ow,
+                oh,
+            );
             let m_out_to_face = compose_affine(m_bg_to_face, m_out_to_bg);
             (
                 ow,
@@ -121,51 +171,97 @@ fn rgb24_to_f16_array(rgb24: &[u8], w: u32, h: u32) -> Array {
     Array::from_slice(&f16s, &[h as i32, w as i32, 3])
 }
 
-/// Crops a generous head-and-shoulders window centered on `face_bbox`, resizes it to
-/// `(out_w, out_h)`, and returns `(resized_rgb24, m_out_to_bg)` mapping output `(ox, oy)` back
-/// into original background coordinates `(bx, by)`.
-fn crop_head_window(
+/// Crops a generous head-and-shoulders PiP window with optional damped head stabilization
+/// (`stabilize` in `0.0..=1.0`).
+///
+/// When `stabilize > 0`:
+/// - Uses the clip's median `anchor_pose.face_span` so PiP zoom never breathes in/out,
+/// - Tracks the smoothed nose center tightly so the head stays calmly centered in the circle,
+/// - Counter-rotates `stabilize * (frame_roll - anchor_roll)` so excess head tilt is damped while
+///   preserving `(1 - stabilize)` of subtle natural motion.
+#[allow(clippy::too_many_arguments)]
+fn crop_head_window_stabilized(
     bg_rgb24: &[u8],
     bg_w: u32,
     bg_h: u32,
+    m_bg_to_256: AffineMatrix2x3,
     bbox: [f32; 4],
+    anchor: AnchorPose,
+    stabilize: f32,
     out_w: u32,
     out_h: u32,
 ) -> (Vec<u8>, AffineMatrix2x3) {
-    let bw = (bbox[2] - bbox[0]).max(32.0);
-    let bh = (bbox[3] - bbox[1]).max(32.0);
-    let cx = 0.5 * (bbox[0] + bbox[2]);
-    // Shift center slightly downward so hair + chin + upper shoulders sit comfortably inside PiP.
-    let cy = 0.5 * (bbox[1] + bbox[3]) + 0.06 * bh;
-
+    let stab = stabilize.clamp(0.0, 1.0);
     let aspect = (out_w as f32) / (out_h.max(1) as f32);
-    let base_h = (bw.max(bh) * 2.15)
-        .min(bg_h as f32)
-        .min((bg_w as f32) / aspect);
-    let crop_h = (base_h.round() as u32).clamp(16, bg_h);
-    let crop_w = ((base_h * aspect).round() as u32).clamp(16, bg_w);
 
-    let x0 = (cx - 0.5 * (crop_w as f32))
-        .round()
-        .clamp(0.0, (bg_w - crop_w) as f32) as u32;
-    let y0 = (cy - 0.5 * (crop_h as f32))
-        .round()
-        .clamp(0.0, (bg_h - crop_h) as f32) as u32;
+    if stab <= 1e-4 {
+        let bw = (bbox[2] - bbox[0]).max(32.0);
+        let bh = (bbox[3] - bbox[1]).max(32.0);
+        let cx = 0.5 * (bbox[0] + bbox[2]);
+        let cy = 0.5 * (bbox[1] + bbox[3]) + 0.06 * bh;
 
-    let mut sub = vec![0_u8; (crop_w as usize) * (crop_h as usize) * 3];
-    let src_stride = (bg_w as usize) * 3;
-    let dst_stride = (crop_w as usize) * 3;
-    for row in 0..(crop_h as usize) {
-        let s_off = ((y0 as usize) + row) * src_stride + (x0 as usize) * 3;
-        let d_off = row * dst_stride;
-        sub[d_off..d_off + dst_stride].copy_from_slice(&bg_rgb24[s_off..s_off + dst_stride]);
+        let base_h = (bw.max(bh) * 2.15)
+            .min(bg_h as f32)
+            .min((bg_w as f32) / aspect);
+        let crop_h = (base_h.round() as u32).clamp(16, bg_h);
+        let crop_w = ((base_h * aspect).round() as u32).clamp(16, bg_w);
+
+        let x0 = (cx - 0.5 * (crop_w as f32))
+            .round()
+            .clamp(0.0, (bg_w - crop_w) as f32) as u32;
+        let y0 = (cy - 0.5 * (crop_h as f32))
+            .round()
+            .clamp(0.0, (bg_h - crop_h) as f32) as u32;
+
+        let mut sub = vec![0_u8; (crop_w as usize) * (crop_h as usize) * 3];
+        let src_stride = (bg_w as usize) * 3;
+        let dst_stride = (crop_w as usize) * 3;
+        for row in 0..(crop_h as usize) {
+            let s_off = ((y0 as usize) + row) * src_stride + (x0 as usize) * 3;
+            let d_off = row * dst_stride;
+            sub[d_off..d_off + dst_stride].copy_from_slice(&bg_rgb24[s_off..s_off + dst_stride]);
+        }
+
+        let resized = resize_rgb_bilinear(&sub, crop_w, crop_h, out_w, out_h);
+        let sx = (crop_w as f32) / (out_w.max(1) as f32);
+        let sy = (crop_h as f32) / (out_h.max(1) as f32);
+        let m_out_to_bg = AffineMatrix2x3 {
+            coeffs: [sx, 0.0, x0 as f32, 0.0, sy, y0 as f32],
+        };
+        return (resized, m_out_to_bg);
     }
 
-    let resized = resize_rgb_bilinear(&sub, crop_w, crop_h, out_w, out_h);
-    let sx = (crop_w as f32) / (out_w.max(1) as f32);
-    let sy = (crop_h as f32) / (out_h.max(1) as f32);
+    // Stabilized head-locked PiP crop with damped roll counter-rotation.
+    let frame_nose = m_bg_to_256
+        .invert()
+        .map(|inv| apply_affine(inv, [128.0, 128.0]))
+        .unwrap_or([0.5 * (bbox[0] + bbox[2]), 0.5 * (bbox[1] + bbox[3])]);
+    let frame_roll = -m_bg_to_256.coeffs[3].atan2(m_bg_to_256.coeffs[0]);
+    // Cancel `stab` fraction of head tilt relative to horizontal (keep subtle natural micro-tilt).
+    let cancel_angle = stab * frame_roll;
+
+    let base_h = (anchor.face_span * 2.25)
+        .min((bg_h as f32) * 0.96)
+        .min((bg_w as f32) * 0.96 / aspect);
+    let scale_out_to_bg = base_h / (out_h.max(1) as f32);
+
+    // Place nose slightly above vertical center (47%) so hair + shoulders sit naturally in circle.
+    let out_cx = 0.5 * (out_w as f32);
+    let out_cy = 0.47 * (out_h as f32);
+    let bg_cx = frame_nose[0].clamp(0.5 * base_h * aspect, (bg_w as f32) - 0.5 * base_h * aspect);
+    let bg_cy = frame_nose[1].clamp(0.5 * base_h, (bg_h as f32) - 0.5 * base_h);
+
+    // Map output (ox, oy) -> background (bx, by):
+    //   p_bg = R(cancel_angle) * (scale * (p_out - out_c)) + bg_c
+    let cos_a = cancel_angle.cos() * scale_out_to_bg;
+    let sin_a = cancel_angle.sin() * scale_out_to_bg;
+    let tx = bg_cx - (cos_a * out_cx - sin_a * out_cy);
+    let ty = bg_cy - (sin_a * out_cx + cos_a * out_cy);
     let m_out_to_bg = AffineMatrix2x3 {
-        coeffs: [sx, 0.0, x0 as f32, 0.0, sy, y0 as f32],
+        coeffs: [cos_a, -sin_a, tx, sin_a, cos_a, ty],
     };
-    (resized, m_out_to_bg)
+
+    let m_bg_to_out = m_out_to_bg.invert().unwrap_or(AffineMatrix2x3::identity());
+    let warped = warp_affine_rgb_bilinear(bg_rgb24, bg_w, bg_h, m_bg_to_out, out_w, out_h);
+    (warped, m_out_to_bg)
 }

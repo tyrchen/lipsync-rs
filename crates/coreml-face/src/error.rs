@@ -33,4 +33,11 @@ pub enum FaceDetectError {
         /// Localized error description from `NSError`.
         message: String,
     },
+
+    /// Core ML model load, compile, or prediction error (e.g., GFPGAN 512px enhancer).
+    #[error("Core ML inference error: {message}")]
+    CoreMl {
+        /// Human-readable error message from Core ML.
+        message: String,
+    },
 }

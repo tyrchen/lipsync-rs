@@ -40,6 +40,9 @@ struct Args {
     /// Optional override for LatentSync `latentsync_unet_mlx.safetensors`.
     #[arg(long)]
     latentsync_unet: Option<PathBuf>,
+    /// Optional override for Core ML GFPGAN 512px enhancer (`GFPGAN.mlmodelc` / `.mlpackage`).
+    #[arg(long)]
+    gfpgan_model: Option<PathBuf>,
     /// Bind address for the local HTTP API.
     #[arg(long, default_value = "127.0.0.1:8787")]
     bind: SocketAddr,
@@ -68,6 +71,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(p) = args.latentsync_unet {
         paths.latentsync_unet = Some(p);
+    }
+    if let Some(p) = args.gfpgan_model {
+        paths.gfpgan_coreml = Some(p);
     }
 
     let nax_policy = if args.require_nax {

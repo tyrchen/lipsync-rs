@@ -14,7 +14,7 @@ use std::{
 
 use half::f16;
 use lipsync_rs_core::{
-    AffineMatrix2x3, AvatarManifest, PingPongIndex,
+    AffineMatrix2x3, AvatarManifest, MaskMode, PingPongIndex,
     avatar::{
         LATENTS_256_FILENAME, LATENTS_512_FILENAME, MANIFEST_FILENAME, MASKS_FILENAME,
         SOURCE_FRAMES_FILENAME, TRACKING_FILENAME,
@@ -32,10 +32,10 @@ use tracing::info;
 use crate::{
     error::{Result, VideoError},
     geometry::{
-        CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, LS_CROP_H, LS_CROP_W, estimate_similarity_2d,
-        latentsync_keep_mask, latentsync_paste_mask, rasterize_jaw_mask, resize_rgb_bilinear,
-        scale_affine_out, smooth_bbox_sequence, smooth_kps3_sequence, smooth_kps5_sequence,
-        warp_affine_rgb_bilinear,
+        CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, LS_CROP_H, LS_CROP_W, apply_affine,
+        estimate_similarity_2d, latentsync_keep_mask, latentsync_paste_mask,
+        rasterize_compact_mouth_mask, rasterize_jaw_mask, resize_rgb_bilinear, scale_affine_out,
+        smooth_bbox_sequence, smooth_kps3_sequence, smooth_kps5_sequence, warp_affine_rgb_bilinear,
     },
     media::{decode_video_rgb24, transcode_source_frames_mov},
 };
@@ -170,6 +170,7 @@ pub fn prepare_avatar(
     let mut m_bg_to_512_all = Vec::with_capacity(n_frames * 6);
     let mut bboxes_flat = Vec::with_capacity(n_frames * 4);
     let mut masks_256_f16 = Vec::with_capacity(n_frames * 256 * 256);
+    let mut compact_masks_256_f16 = Vec::with_capacity(n_frames * 256 * 256);
 
     let mut crops_256_rgb_01_f16: Vec<f16> = if opts.encode_256 {
         Vec::with_capacity(n_frames * 256 * 256 * 3)
@@ -197,6 +198,9 @@ pub fn prepare_avatar(
         let jaw_mask =
             rasterize_jaw_mask(&resolved[i].jaw_contour, &resolved[i].outer_lips, m256, 256);
         masks_256_f16.extend(jaw_mask.into_iter().map(f16::from_f32));
+
+        let compact_mask = rasterize_compact_mouth_mask(&resolved[i].outer_lips, m256, 256);
+        compact_masks_256_f16.extend(compact_mask.into_iter().map(f16::from_f32));
 
         if opts.encode_256 {
             let crop256 = warp_affine_rgb_bilinear(&frames[i], w, h, m256, 256, 256);
@@ -257,6 +261,12 @@ pub fn prepare_avatar(
                 StDtype::F16,
                 vec![n_frames, 256, 256],
                 f16_bytes(&masks_256_f16),
+            ),
+            (
+                "compact_masks_256",
+                StDtype::F16,
+                vec![n_frames, 256, 256],
+                f16_bytes(&compact_masks_256_f16),
             ),
             (
                 "paste_mask_512",
@@ -416,6 +426,17 @@ pub struct LatentSyncAvatarCache {
     pub mask_latent_64: Array,
 }
 
+/// Median reference head pose across an `.avatar` clip used by PiP damped head stabilization.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnchorPose {
+    /// Median face center `(x, y)` in background pixels.
+    pub center: [f32; 2],
+    /// Median head roll angle in radians (`0` = level eyes).
+    pub roll_rad: f32,
+    /// Median face bounding-box span in pixels (prevents PiP zoom breathing).
+    pub face_span: f32,
+}
+
 /// Runtime handle to an opened `.avatar` snapshot directory with precomputed tensors and
 /// decoded background frames ready for fast ping-pong rendering.
 #[derive(Debug)]
@@ -425,7 +446,9 @@ pub struct LoadedAvatar {
     m_bg_to_256: Vec<AffineMatrix2x3>,
     m_bg_to_512: Vec<AffineMatrix2x3>,
     bboxes: Vec<[f32; 4]>,
+    anchor_pose: AnchorPose,
     jaw_masks_256: Array,
+    compact_masks_256: Option<Array>,
     paste_mask_512: Array,
     latents_256: Option<Array>,
     latents_512: Option<LatentSyncAvatarCache>,
@@ -469,6 +492,7 @@ impl LoadedAvatar {
                     path: dir.to_path_buf(),
                     reason: "masks.safetensors missing `jaw_masks_256`".to_owned(),
                 })?;
+        let compact_masks_256 = masks.remove("compact_masks_256");
         let paste_mask_512 =
             masks
                 .remove("paste_mask_512")
@@ -476,6 +500,8 @@ impl LoadedAvatar {
                     path: dir.to_path_buf(),
                     reason: "masks.safetensors missing `paste_mask_512`".to_owned(),
                 })?;
+
+        let anchor_pose = compute_anchor_pose(&m_bg_to_256, &bboxes);
 
         let latents_256 = if manifest.has_latents_256 {
             let mut m = Array::load_safetensors(dir.join(LATENTS_256_FILENAME))?;
@@ -529,7 +555,9 @@ impl LoadedAvatar {
             m_bg_to_256,
             m_bg_to_512,
             bboxes,
+            anchor_pose,
             jaw_masks_256,
+            compact_masks_256,
             paste_mask_512,
             latents_256,
             latents_512,
@@ -582,10 +610,29 @@ impl LoadedAvatar {
         &self.bg_frames_rgb24[src_idx]
     }
 
+    /// Returns the median head pose across the avatar clip for PiP stabilization.
+    #[must_use]
+    pub const fn anchor_pose(&self) -> AnchorPose {
+        self.anchor_pose
+    }
+
     /// Returns the `[256, 256]` FP16 feathered jaw mask for source frame `src_idx`.
     #[must_use]
     pub fn jaw_mask_256(&self, src_idx: usize) -> Array {
         self.jaw_masks_256.index((src_idx as i32, .., ..))
+    }
+
+    /// Returns the `[256, 256]` FP16 mask for `mode` (`CompactMouth` falls back to `FullJaw`
+    /// for older `.avatar` snapshots created before `compact_masks_256` existed).
+    #[must_use]
+    pub fn mask_256(&self, src_idx: usize, mode: MaskMode) -> Array {
+        match mode {
+            MaskMode::CompactMouth => self.compact_masks_256.as_ref().map_or_else(
+                || self.jaw_mask_256(src_idx),
+                |m| m.index((src_idx as i32, .., ..)),
+            ),
+            _ => self.jaw_mask_256(src_idx),
+        }
     }
 
     /// Returns the `[512, 512]` FP16 feathered LatentSync paste mask.
@@ -676,6 +723,43 @@ fn f16_bytes(data: &[f16]) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
+}
+
+fn compute_anchor_pose(m_bg_to_256: &[AffineMatrix2x3], bboxes: &[[f32; 4]]) -> AnchorPose {
+    let mut xs = Vec::with_capacity(m_bg_to_256.len());
+    let mut ys = Vec::with_capacity(m_bg_to_256.len());
+    let mut rolls = Vec::with_capacity(m_bg_to_256.len());
+    let mut spans = Vec::with_capacity(bboxes.len());
+
+    for (m, bb) in m_bg_to_256.iter().zip(bboxes.iter()) {
+        if let Some(inv) = m.invert() {
+            let nose = apply_affine(inv, [128.0, 128.0]);
+            xs.push(nose[0]);
+            ys.push(nose[1]);
+        } else {
+            xs.push(0.5 * (bb[0] + bb[2]));
+            ys.push(0.5 * (bb[1] + bb[3]));
+        }
+        // `m` rotates tilted source eyes to horizontal, so `-atan2(c, a)` is the source roll.
+        rolls.push(-m.coeffs[3].atan2(m.coeffs[0]));
+        let bw = (bb[2] - bb[0]).max(32.0);
+        let bh = (bb[3] - bb[1]).max(32.0);
+        spans.push(bw.max(bh));
+    }
+
+    AnchorPose {
+        center: [median(&mut xs), median(&mut ys)],
+        roll_rad: median(&mut rolls),
+        face_span: median(&mut spans).max(32.0),
+    }
+}
+
+fn median(vals: &mut [f32]) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(f32::total_cmp);
+    vals[vals.len() / 2]
 }
 
 fn write_safetensors(

@@ -13,7 +13,9 @@ pub mod mel;
 pub mod wav;
 pub mod whisper;
 
-pub use chunks::{apply_musetalk_pe, slice_latentsync_chunks, slice_musetalk_chunks};
+pub use chunks::{
+    apply_musetalk_pe, damp_and_smooth_audio_chunks, slice_latentsync_chunks, slice_musetalk_chunks,
+};
 pub use error::{AudioError, Result};
 pub use mel::{N_FRAMES, N_MELS, N_SAMPLES, WHISPER_SAMPLE_RATE, log_mel_spectrogram};
 pub use wav::{AudioBuffer16k, load_wav_16k_mono};

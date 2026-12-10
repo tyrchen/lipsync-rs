@@ -143,6 +143,54 @@ pub fn slice_latentsync_chunks(stacked: &Array, num_samples_16k: usize, fps: u32
     Ok(out.as_dtype(Dtype::Float16)?)
 }
 
+/// Applies lip-motion amplitude damping (`lip_intensity` in `0.0..=1.0`, blending toward a
+/// neutral silence conditioning `[1, 50, 384]`) and optional symmetric 3-frame temporal
+/// smoothing (`[w, 1-2w, w]`) to per-frame Whisper chunks `[T, 50, 384]`.
+///
+/// # Errors
+///
+/// Returns [`AudioError::InvalidAudio`] if `chunks` is not 3-D or propagates MLX exceptions.
+pub fn damp_and_smooth_audio_chunks(
+    chunks: &Array,
+    silence_chunk: &Array,
+    lip_intensity: f32,
+    temporal_smooth: f32,
+) -> Result<Array> {
+    let shape = chunks.shape();
+    if shape.len() != 3 {
+        return Err(AudioError::InvalidAudio(format!(
+            "expected 3-D audio chunks (T, S, D), got {shape:?}"
+        )));
+    }
+    let dtype = chunks.dtype();
+    let mut out = chunks.clone();
+
+    if lip_intensity < 1.0 - 1e-4 {
+        let k = lip_intensity.clamp(0.0, 1.0);
+        let alpha = Array::from_f32(k).as_dtype(dtype)?;
+        let inv = Array::from_f32(1.0 - k).as_dtype(dtype)?;
+        let sil = silence_chunk.as_dtype(dtype)?;
+        out = out.multiply(&alpha)?.add(&sil.multiply(&inv)?)?;
+    }
+
+    let n = shape[0];
+    if temporal_smooth > 1e-4 && n >= 3 {
+        let w = temporal_smooth.clamp(0.0, 0.45);
+        let w_side = Array::from_f32(w).as_dtype(dtype)?;
+        let w_mid = Array::from_f32(1.0 - 2.0 * w).as_dtype(dtype)?;
+        let first = out.index((0..1, .., ..));
+        let last = out.index((n - 1..n, .., ..));
+        let prev = ops::concatenate(&[&first, &out.index((..n - 1, .., ..))], 0)?;
+        let next = ops::concatenate(&[&out.index((1..n, .., ..)), &last], 0)?;
+        out = prev
+            .multiply(&w_side)?
+            .add(&out.multiply(&w_mid)?)?
+            .add(&next.multiply(&w_side)?)?;
+    }
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

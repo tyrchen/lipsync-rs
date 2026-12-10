@@ -56,15 +56,30 @@ lipsync prepare avatar_source.mp4 \
 ### 4. Render Full-Frame or Transparent PiP Overlays
 
 ```bash
-# Fast 320px circular transparent PiP (.mov, HEVC with Alpha) for video overlays
+# Calm Tech-Talk 320px circular transparent PiP (.mov, HEVC-Alpha, ~18.3 fps on M5 Pro)
+# Compact mouth mask preserves HD chin/cheeks; damped lips + 3-frame smooth + PiP head stabilization
 lipsync render \
   --avatar ./my_avatar.avatar \
   --audio narration_48k.wav \
   --out overlay_pip.mov \
   --engine musetalk \
-  --models-dir ./weights \
+  --preset tech-talk \
   --pip circle:320 \
-  --codec hevc-alpha
+  --codec hevc-alpha \
+  --models-dir ./weights
+
+# Broadcast-grade 512px lower-lip/teeth restoration via native Core ML GFPGAN (Metal GPU)
+lipsync render \
+  --avatar ./my_avatar.avatar \
+  --audio narration_48k.wav \
+  --out overlay_pip_gfpgan.mov \
+  --engine musetalk \
+  --preset tech-talk \
+  --gfpgan \
+  --gfpgan-blend 0.80 \
+  --pip circle:320 \
+  --codec hevc-alpha \
+  --models-dir ./weights
 
 # High-definition 512px LatentSync 1.6 full-frame render (10 steps, neutral reference frame)
 lipsync render \
@@ -72,6 +87,7 @@ lipsync render \
   --audio narration_48k.wav \
   --out hero_hd.mp4 \
   --engine latentsync \
+  --preset tech-talk \
   --models-dir ./weights \
   --steps 10 \
   --cfg 1.0 \

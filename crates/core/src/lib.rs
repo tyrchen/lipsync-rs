@@ -18,8 +18,8 @@ pub use avatar::{
     AVATAR_FORMAT_VERSION, AffineMatrix2x3, AvatarManifest, AvatarSnapshot, FaceBox, PingPongIndex,
 };
 pub use engine::{
-    EngineKind, EnhanceMode, GuidanceSchedule, ModelLicense, ReferenceFramePolicy, RenderConfig,
-    SamplerKind,
+    EngineKind, EnhanceMode, GuidanceSchedule, MaskMode, ModelLicense, ReferenceFramePolicy,
+    RenderConfig, SamplerKind,
 };
 pub use error::{CoreError, Result};
 pub use pip::{OutputSpec, PipLayout, VideoCodec};

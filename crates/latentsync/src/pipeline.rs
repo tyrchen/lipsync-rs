@@ -3,12 +3,12 @@
 
 use std::{path::Path, rc::Rc};
 
-use lipsync_rs_audio::{WhisperEncoder, slice_latentsync_chunks};
+use lipsync_rs_audio::{WhisperEncoder, damp_and_smooth_audio_chunks, slice_latentsync_chunks};
 use lipsync_rs_core::{GuidanceSchedule, SamplerKind};
 use lipsync_rs_vae::{AutoencoderKl, DEFAULT_MICRO_BATCH_512};
 use mlx_rs::{
     Array, Dtype,
-    ops::{broadcast_to, clip, concatenate, split_equal},
+    ops::{broadcast_to, clip, concatenate, indexing::IndexOp, split_equal},
     random::{normal, seed as mlx_seed},
 };
 
@@ -107,8 +107,33 @@ impl LatentSyncPipeline {
     ///
     /// Propagates [`lipsync_rs_audio::AudioError`].
     pub fn encode_audio_16k(&self, samples_16k: &[f32], fps: u32) -> Result<Array> {
+        self.encode_audio_16k_tuned(samples_16k, fps, 1.0, 0.0)
+    }
+
+    /// Encodes 16 kHz mono PCM with optional lip-motion amplitude damping (`lip_intensity`) and
+    /// 3-frame temporal smoothing (`temporal_smooth`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`lipsync_rs_audio::AudioError`].
+    pub fn encode_audio_16k_tuned(
+        &self,
+        samples_16k: &[f32],
+        fps: u32,
+        lip_intensity: f32,
+        temporal_smooth: f32,
+    ) -> Result<Array> {
         let stacked = self.whisper.encode_pcm_16k(samples_16k)?;
-        let chunks = slice_latentsync_chunks(&stacked, samples_16k.len(), fps)?;
+        let mut chunks = slice_latentsync_chunks(&stacked, samples_16k.len(), fps)?;
+        if lip_intensity < 1.0 - 1e-4 || temporal_smooth > 1e-4 {
+            let silence_pcm = vec![0.0_f32; 16_000];
+            let sil_stacked = self.whisper.encode_pcm_16k(&silence_pcm)?;
+            let sil_chunks = slice_latentsync_chunks(&sil_stacked, silence_pcm.len(), fps)?;
+            let mid = (sil_chunks.shape()[0] / 2).max(0);
+            let sil_ref = sil_chunks.index((mid..mid + 1, .., ..));
+            chunks =
+                damp_and_smooth_audio_chunks(&chunks, &sil_ref, lip_intensity, temporal_smooth)?;
+        }
         chunks.eval()?;
         Ok(chunks)
     }

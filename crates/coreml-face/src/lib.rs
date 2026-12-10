@@ -14,7 +14,9 @@
 //! ```
 
 pub mod error;
+pub mod gfpgan;
 pub mod vision;
 
 pub use error::{FaceDetectError, Result};
+pub use gfpgan::{GFPGAN_SIZE, GfpganCoreMlEnhancer};
 pub use vision::{CoreMlFaceDetector, FaceLandmarks};

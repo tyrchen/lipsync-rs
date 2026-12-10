@@ -47,6 +47,10 @@ pub enum EngineError {
     #[error("LatentSync 1.6 error: {0}")]
     LatentSync(#[from] lipsync_rs_latentsync::LatentSyncError),
 
+    /// Native Core ML GFPGAN enhancer error.
+    #[error("Core ML face enhancer error: {0}")]
+    CoreMl(#[from] lipsync_rs_coreml_face::FaceDetectError),
+
     /// Avatar snapshot or VideoToolbox I/O error.
     #[error("video/avatar error: {0}")]
     Video(#[from] lipsync_rs_video::VideoError),

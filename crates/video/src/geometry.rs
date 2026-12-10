@@ -393,7 +393,7 @@ pub fn rasterize_jaw_mask(
     }
 
     let mut mask = rasterize_polygon(&jaw_poly, s, s);
-    let blur_r = (s / 24).max(3);
+    let blur_r = (s / 42).max(3);
     mask = separable_box_blur_3pass(&mask, s, s, blur_r);
 
     // Zero out above nose tip (0..0.52*size) and taper cleanly inside the bottom 12px border
@@ -439,6 +439,96 @@ pub fn rasterize_jaw_mask(
     mask
 }
 
+/// Builds a compact mouth-and-upper-chin blend mask (`[size, size]` in `[0.0, 1.0]`) that keeps
+/// the source video's original high-resolution chin contour and cheeks untouched while blending
+/// only the lips and immediate perioral area with a crisp narrow feather.
+#[must_use]
+pub fn rasterize_compact_mouth_mask(
+    outer_lips_src: &[[f32; 2]],
+    m_src_to_crop: AffineMatrix2x3,
+    size: u32,
+) -> Vec<f32> {
+    let s = size as usize;
+    let sf = size as f32;
+
+    let (lcx, lcy, rx, ry_up, ry_dn) = if outer_lips_src.len() >= 4 {
+        let pts: Vec<[f32; 2]> = outer_lips_src
+            .iter()
+            .map(|&p| apply_affine(m_src_to_crop, p))
+            .collect();
+        let min_x = pts.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let max_x = pts.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let max_y = pts.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let cx = 0.5 * (min_x + max_x);
+        let cy = 0.5 * (min_y + max_y);
+        let half_w = 0.5 * (max_x - min_x);
+        let half_h = 0.5 * (max_y - min_y);
+        (
+            cx,
+            cy,
+            (half_w * 1.45).max(0.22 * sf),
+            (half_h * 1.45).max(0.08 * sf),
+            (half_h * 2.15).max(0.14 * sf),
+        )
+    } else {
+        (0.5 * sf, 0.70 * sf, 0.24 * sf, 0.10 * sf, 0.16 * sf)
+    };
+
+    let mut mask = vec![0.0_f32; s * s];
+    for y in 0..s {
+        let dy = (y as f32) - lcy;
+        let ry = if dy < 0.0 { ry_up } else { ry_dn };
+        let yn = dy / ry;
+        let row = y * s;
+        for x in 0..s {
+            let xn = ((x as f32) - lcx) / rx;
+            if xn * xn + yn * yn <= 1.0 {
+                mask[row + x] = 1.0;
+            }
+        }
+    }
+
+    let blur_r = (s / 56).max(3);
+    mask = separable_box_blur_3pass(&mask, s, s, blur_r);
+
+    // Keep nose tip (above 0.50*size) and outer chin bottom (below 0.90*size) untouched.
+    let y_lo = 0.48 * sf;
+    let y_hi = 0.54 * sf;
+    let bot_hi = 0.86 * sf;
+    let bot_lo = 0.93 * sf;
+    for y in 0..s {
+        let yf = y as f32;
+        let top_ramp = ((yf - y_lo) / (y_hi - y_lo)).clamp(0.0, 1.0);
+        let bot_ramp = ((bot_lo - yf) / (bot_lo - bot_hi)).clamp(0.0, 1.0);
+        let ramp = top_ramp * bot_ramp;
+        let row = y * s;
+        for x in 0..s {
+            mask[row + x] *= ramp;
+        }
+    }
+
+    // Stamp solid 1.0 core over the lips themselves so mouth interior never ghosts.
+    if outer_lips_src.len() >= 4 {
+        let mut lip_poly: Vec<[f32; 2]> = outer_lips_src
+            .iter()
+            .map(|&p| apply_affine(m_src_to_crop, p))
+            .collect();
+        for pt in &mut lip_poly {
+            pt[0] = lcx + (pt[0] - lcx) * 1.25;
+            pt[1] = lcy + (pt[1] - lcy) * 1.35;
+        }
+        let lip_mask = separable_box_blur_3pass(&rasterize_polygon(&lip_poly, s, s), s, s, 2);
+        for (m, l) in mask.iter_mut().zip(lip_mask.iter()) {
+            if *l > *m {
+                *m = *l;
+            }
+        }
+    }
+
+    mask
+}
+
 fn rasterize_polygon(poly: &[[f32; 2]], width: usize, height: usize) -> Vec<f32> {
     let mut out = vec![0.0_f32; width * height];
     let n = poly.len();
@@ -472,7 +562,9 @@ fn rasterize_polygon(poly: &[[f32; 2]], width: usize, height: usize) -> Vec<f32>
     out
 }
 
-fn resize_mask_bilinear(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
+/// Bilinearly resizes a single-channel float mask from `(sw, sh)` to `(dw, dh)`.
+#[must_use]
+pub fn resize_mask_bilinear(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
     let sw_i = sw as i32;
     let sh_i = sh as i32;
     let dw_u = dw as usize;
