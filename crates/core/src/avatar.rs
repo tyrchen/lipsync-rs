@@ -180,6 +180,32 @@ pub struct AvatarManifest {
 }
 
 impl AvatarManifest {
+    /// Creates a new v1 `.avatar` manifest.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn new(
+        name: String,
+        width: NonZeroU32,
+        height: NonZeroU32,
+        fps: NonZeroU32,
+        frame_count: NonZeroU32,
+        neutral_frame_idx: u32,
+        has_latents_256: bool,
+        has_latents_512: bool,
+    ) -> Self {
+        Self {
+            format_version: AVATAR_FORMAT_VERSION,
+            name,
+            width,
+            height,
+            fps,
+            frame_count,
+            neutral_frame_idx,
+            has_latents_256,
+            has_latents_512,
+        }
+    }
+
     /// Validates semantic invariants of a loaded `.avatar` manifest.
     ///
     /// # Errors

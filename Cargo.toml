@@ -18,8 +18,15 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 half = "2.7.1"
 hf-hub = { version = "1.0.0", default-features = false, features = ["rustls-tls", "blocking"] }
+hound = "3.5.1"
 mlx-rs = { version = "0.34.0", features = ["metal", "accelerate"] }
+objc2 = "0.6.5"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-vision = "0.3.2"
 rstest = "0.29.1"
+safetensors = "0.8.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
@@ -29,9 +36,15 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 
 # workspace crates
+lipsync-rs-audio = { version = "0.1.0", path = "crates/audio" }
 lipsync-rs-core = { version = "0.1.0", path = "crates/core" }
+lipsync-rs-coreml-face = { version = "0.1.0", path = "crates/coreml-face" }
+lipsync-rs-kernels = { version = "0.1.0", path = "crates/kernels" }
 lipsync-rs-loader = { version = "0.1.0", path = "crates/loader" }
+lipsync-rs-musetalk = { version = "0.1.0", path = "crates/musetalk" }
 lipsync-rs-runtime = { version = "0.1.0", path = "crates/runtime" }
+lipsync-rs-vae = { version = "0.1.0", path = "crates/vae" }
+lipsync-rs-video = { version = "0.1.0", path = "crates/video" }
 
 [profile.release]
 opt-level = 3

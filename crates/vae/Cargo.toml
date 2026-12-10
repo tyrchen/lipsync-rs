@@ -1,0 +1,21 @@
+[package]
+name = "lipsync-rs-vae"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared SD 1.5 AutoencoderKL (sd-vae-ft-mse) in strict FP16 NHWC with fused GroupNorm and streaming micro-batching."
+
+[dependencies]
+lipsync-rs-kernels.workspace = true
+lipsync-rs-loader.workspace = true
+mlx-rs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+half.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,37 @@
+[package]
+name = "lipsync-rs-kernels"
+description = "Custom Apple Silicon Metal Shading Language (MSL) fused kernels for GroupNorm+SiLU and GPU video warp/blend/CAS/PiP in lipsync-rs"
+categories = ["multimedia::video", "hardware-support"]
+keywords = ["metal", "mlx", "apple-silicon", "lipsync", "shader"]
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+
+[dependencies]
+mlx-rs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+half.workspace = true
+
+# Isolated unsafe boundary strictly for `mlx_rs::fast::MetalKernel::apply`.
+# All higher-level crates keep `#![forbid(unsafe_code)]`.
+[lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2024_compatibility = { level = "warn", priority = -1 }
+
+[lints.clippy]
+dbg_macro = "warn"
+expect_used = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"

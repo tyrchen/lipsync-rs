@@ -1,0 +1,27 @@
+[package]
+name = "lipsync-rs-audio"
+description = "Shared Whisper-tiny audio encoder, 80-bin Log-Mel frontend, and MuseTalk/LatentSync frame window slicing for lipsync-rs"
+categories = ["multimedia::audio", "science"]
+keywords = ["whisper", "audio", "mlx", "lipsync", "apple-silicon"]
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+
+[dependencies]
+hound.workspace = true
+lipsync-rs-loader.workspace = true
+mlx-rs.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+half.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
