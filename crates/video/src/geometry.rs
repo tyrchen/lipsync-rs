@@ -747,6 +747,133 @@ fn box_blur_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
     }
 }
 
+/// Removes additive blue-violet anti-blue-light screen reflection from eyeglasses inside an
+/// `RGB24` video frame using the temporally-smoothed 5-point landmarks (`kps5[0] = left eye`,
+/// `kps5[1] = right eye`).
+///
+/// Estimates the speaker's natural skin `B/G` and `R/G` chromaticity ratios from a small
+/// forehead patch above the eyes, then subtracts only excess blue glare inside two soft
+/// orientation-aligned lens windows while gently restoring warm skin balance. Non-glare
+/// regions (eyes without glasses, background, hair, frames, and mouth) remain untouched.
+pub fn remove_glasses_blue_glare_rgb24(
+    rgb: &mut [u8],
+    width: u32,
+    height: u32,
+    kps5: &[[f32; 2]; 5],
+) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || rgb.len() < w * h * 3 {
+        return;
+    }
+
+    let le = kps5[0];
+    let re = kps5[1];
+    let dx = re[0] - le[0];
+    let dy = re[1] - le[1];
+    let eye_d = dx.hypot(dy);
+    if eye_d < 12.0 {
+        return;
+    }
+
+    // Orthonormal head-aligned basis: right vector (ux, uy), down vector (vx, vy).
+    let ux = dx / eye_d;
+    let uy = dy / eye_d;
+    let vx = -uy;
+    let vy = ux;
+
+    // 1. Sample forehead patch above mid-eye to adapt to the speaker's skin tone and lighting.
+    let mid_x = 0.5 * (le[0] + re[0]) - 0.55 * eye_d * vx;
+    let mid_y = 0.5 * (le[1] + re[1]) - 0.55 * eye_d * vy;
+    let f_rad = (0.18 * eye_d).max(3.0);
+    let fx0 = ((mid_x - f_rad).floor() as isize).clamp(0, (w as isize) - 1) as usize;
+    let fx1 = ((mid_x + f_rad).ceil() as isize).clamp(0, (w as isize) - 1) as usize;
+    let fy0 = ((mid_y - f_rad).floor() as isize).clamp(0, (h as isize) - 1) as usize;
+    let fy1 = ((mid_y + f_rad).ceil() as isize).clamp(0, (h as isize) - 1) as usize;
+
+    let (mut sum_r, mut sum_g, mut sum_b, mut count) = (0.0_f64, 0.0_f64, 0.0_f64, 0_usize);
+    for y in fy0..=fy1 {
+        let row = y * w;
+        for x in fx0..=fx1 {
+            let off = (row + x) * 3;
+            let r = f64::from(rgb[off]);
+            let g = f64::from(rgb[off + 1]);
+            let b = f64::from(rgb[off + 2]);
+            // Skip bright blue specular outliers or dark hair pixels when estimating skin tone.
+            if r > 45.0 && g > 35.0 && b < g * 1.15 {
+                sum_r += r;
+                sum_g += g;
+                sum_b += b;
+                count += 1;
+            }
+        }
+    }
+    let (skin_bg, skin_rg) = if count >= 16 && sum_g > 1.0 {
+        (
+            ((sum_b / sum_g) as f32).clamp(0.85, 1.02),
+            ((sum_r / sum_g) as f32).clamp(1.15, 1.42),
+        )
+    } else {
+        (0.96_f32, 1.32_f32)
+    };
+
+    // 2. Dual head-aligned rounded-rect lens ROIs covering full eyeglass lenses + rims.
+    let l_cx = le[0] - 0.06 * eye_d * ux + 0.08 * eye_d * vx;
+    let l_cy = le[1] - 0.06 * eye_d * uy + 0.08 * eye_d * vy;
+    let r_cx = re[0] + 0.06 * eye_d * ux + 0.08 * eye_d * vx;
+    let r_cy = re[1] + 0.06 * eye_d * uy + 0.08 * eye_d * vy;
+    let rx = 0.56 * eye_d;
+    let ry = 0.44 * eye_d;
+    let pad = 1.2 * rx.max(ry);
+
+    let bx0 = ((l_cx.min(r_cx) - pad).floor() as isize).clamp(0, (w as isize) - 1) as usize;
+    let bx1 = ((l_cx.max(r_cx) + pad).ceil() as isize).clamp(0, (w as isize) - 1) as usize;
+    let by0 = ((l_cy.min(r_cy) - pad).floor() as isize).clamp(0, (h as isize) - 1) as usize;
+    let by1 = ((l_cy.max(r_cy) + pad).ceil() as isize).clamp(0, (h as isize) - 1) as usize;
+
+    let lens_weight = |px: f32, py: f32, cx: f32, cy: f32| -> f32 {
+        let rel_x = px - cx;
+        let rel_y = py - cy;
+        let lx = (rel_x * ux + rel_y * uy).abs() / rx;
+        let ly = (rel_x * vx + rel_y * vy).abs() / ry;
+        let d = lx.max(ly);
+        ((1.05 - d) / 0.18).clamp(0.0, 1.0)
+    };
+
+    for y in by0..=by1 {
+        let py = y as f32;
+        let row = y * w;
+        for x in bx0..=bx1 {
+            let px = x as f32;
+            let roi = lens_weight(px, py, l_cx, l_cy).max(lens_weight(px, py, r_cx, r_cy));
+            if roi <= 1e-4 {
+                continue;
+            }
+            let off = (row + x) * 3;
+            let r = f32::from(rgb[off]);
+            let g = f32::from(rgb[off + 1]);
+            let b = f32::from(rgb[off + 2]);
+
+            let expected_b = g * skin_bg;
+            let excess_b = (b - expected_b).max(0.0) * roi;
+            if excess_b <= 0.5 {
+                continue;
+            }
+
+            let g_clean = (g - excess_b * 0.035).clamp(0.0, 255.0);
+            let b_clean = (b - excess_b).clamp(0.0, 255.0);
+            let r_target = g_clean * skin_rg;
+            let r_deficit = (r_target - r).max(0.0);
+            let w_glare = (excess_b / 45.0).clamp(0.0, 1.0);
+            let r_clean = (r + r_deficit * w_glare * 0.28 + excess_b * 0.025).clamp(0.0, 255.0);
+
+            rgb[off] = r_clean.round() as u8;
+            rgb[off + 1] = g_clean.round() as u8;
+            rgb[off + 2] = b_clean.round() as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -794,5 +921,43 @@ mod tests {
             "nose-notch bottom edge={}",
             m64[32 * 64 + 24]
         );
+    }
+
+    #[test]
+    fn test_should_remove_blue_glasses_glare_without_touching_skin_or_background() {
+        let (w, h) = (160_u32, 160_u32);
+        let mut rgb = vec![0_u8; (w * h * 3) as usize];
+        // Fill uniform warm skin (154, 110, 108)
+        for px in rgb.as_chunks_mut::<3>().0 {
+            px[0] = 154;
+            px[1] = 110;
+            px[2] = 108;
+        }
+        // Inject strong blue screen glare (+90 in B) over left eye (55, 80)
+        let glare_off = (80 * (w as usize) + 55) * 3;
+        rgb[glare_off + 2] = 198;
+        // Inject blue background pixel far outside glasses ROI at (5, 5)
+        let bg_off = (5 * (w as usize) + 5) * 3;
+        rgb[bg_off] = 40;
+        rgb[bg_off + 1] = 60;
+        rgb[bg_off + 2] = 220;
+
+        let kps5 = [
+            [55.0, 80.0],
+            [105.0, 80.0],
+            [80.0, 105.0],
+            [62.0, 130.0],
+            [98.0, 130.0],
+        ];
+        remove_glasses_blue_glare_rgb24(&mut rgb, w, h, &kps5);
+
+        // Glare pixel's blue excess must be removed cleanly back near warm skin B (~108).
+        assert!(
+            (i32::from(rgb[glare_off + 2]) - 108).abs() <= 4,
+            "blue glare not removed: {:?}",
+            &rgb[glare_off..glare_off + 3]
+        );
+        // Far background blue pixel must remain completely untouched.
+        assert_eq!(&rgb[bg_off..bg_off + 3], &[40, 60, 220]);
     }
 }

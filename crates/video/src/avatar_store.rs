@@ -35,10 +35,10 @@ use crate::{
         CANONICAL_3PT_LS_420X560, CANONICAL_5PT_256, LS_CROP_H, LS_CROP_W, apply_affine,
         estimate_similarity_2d, latentsync_keep_mask_512, latentsync_mask_latent_64,
         latentsync_paste_mask, rasterize_compact_mouth_mask, rasterize_jaw_mask,
-        resize_rgb_bilinear, scale_affine_out, smooth_bbox_sequence, smooth_kps3_sequence,
-        smooth_kps5_sequence, warp_affine_rgb_bilinear,
+        remove_glasses_blue_glare_rgb24, resize_rgb_bilinear, scale_affine_out,
+        smooth_bbox_sequence, smooth_kps3_sequence, smooth_kps5_sequence, warp_affine_rgb_bilinear,
     },
-    media::{decode_video_rgb24, transcode_source_frames_mov},
+    media::{decode_video_rgb24, encode_source_frames_rgb24_mov, transcode_source_frames_mov},
 };
 
 /// Options controlling offline `.avatar` snapshot preparation.
@@ -58,6 +58,8 @@ pub struct PrepareAvatarOptions {
     pub vae_micro_batch_512: usize,
     /// Optional cap on source frames to prepare (useful for quick smoke tests).
     pub max_frames: Option<usize>,
+    /// Remove additive blue-violet anti-blue-light screen reflections from eyeglasses.
+    pub deglare_glasses: bool,
 }
 
 impl PrepareAvatarOptions {
@@ -72,6 +74,7 @@ impl PrepareAvatarOptions {
             vae_micro_batch_256: DEFAULT_MICRO_BATCH_256,
             vae_micro_batch_512: DEFAULT_MICRO_BATCH_512,
             max_frames: None,
+            deglare_glasses: false,
         }
     }
 }
@@ -165,6 +168,13 @@ pub fn prepare_avatar(
     let smooth_kps5 = smooth_kps5_sequence(&raw_kps5);
     let smooth_ls3 = smooth_kps3_sequence(&raw_ls3);
     let smooth_bboxes = smooth_bbox_sequence(&raw_bboxes);
+
+    if opts.deglare_glasses {
+        info!(frames = n_frames, "removing blue-light eyeglasses glare");
+        for (frame, kps5) in frames.iter_mut().zip(smooth_kps5.iter()) {
+            remove_glasses_blue_glare_rgb24(frame, w, h, kps5);
+        }
+    }
 
     // 4. Compute per-frame affine transforms, aligned crops, and feathered jaw masks.
     let mut m_bg_to_256_all = Vec::with_capacity(n_frames * 6);
@@ -374,11 +384,21 @@ pub fn prepare_avatar(
     }
 
     // 8. Persist normalized 25 fps source_frames.mov and manifest.json.
-    transcode_source_frames_mov(
-        source_video,
-        &output_dir.join(SOURCE_FRAMES_FILENAME),
-        opts.target_fps,
-    )?;
+    if opts.deglare_glasses || opts.max_frames.is_some() {
+        encode_source_frames_rgb24_mov(
+            &frames,
+            w,
+            h,
+            opts.target_fps,
+            &output_dir.join(SOURCE_FRAMES_FILENAME),
+        )?;
+    } else {
+        transcode_source_frames_mov(
+            source_video,
+            &output_dir.join(SOURCE_FRAMES_FILENAME),
+            opts.target_fps,
+        )?;
+    }
 
     let manifest = AvatarManifest::new(
         opts.name.clone(),

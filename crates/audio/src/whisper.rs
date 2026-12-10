@@ -11,7 +11,7 @@ use tracing::info;
 
 use crate::{
     error::{AudioError, Result},
-    mel::{N_SAMPLES, log_mel_spectrogram},
+    mel::{N_SAMPLES, log_mel_spectrogram, log_mel_spectrogram_zero_padded_mel},
 };
 
 const D_MODEL: i32 = 384;
@@ -253,7 +253,11 @@ impl WhisperEncoder {
         }
         let mut seg_outputs = Vec::new();
         for chunk in samples_16k.chunks(N_SAMPLES) {
-            let mel = log_mel_spectrogram(chunk)?;
+            let mel = if apply_final_ln {
+                log_mel_spectrogram(chunk)?
+            } else {
+                log_mel_spectrogram_zero_padded_mel(chunk)?
+            };
             let hidden = self.encode_mel_inner(&mel, apply_final_ln)?;
             hidden.eval()?;
             seg_outputs.push(hidden);

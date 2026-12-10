@@ -189,6 +189,9 @@ enum Command {
         /// Optional cap on source frames to prepare.
         #[arg(long)]
         max_frames: Option<usize>,
+        /// Remove blue-violet anti-blue-light screen reflection from eyeglasses.
+        #[arg(long)]
+        deglare_glasses: bool,
     },
     /// Render a lip-synced video (full-frame or transparent PiP) from an `.avatar` + WAV audio.
     Render {
@@ -446,6 +449,7 @@ fn main() -> Result<()> {
             only_256,
             only_512,
             max_frames,
+            deglare_glasses,
         } => {
             let vae_path = resolve_vae_path(models_dir.as_deref(), vae.as_deref())?;
             let avatar_name = name.unwrap_or_else(|| {
@@ -463,6 +467,7 @@ fn main() -> Result<()> {
             opts.encode_256 = !only_512;
             opts.encode_512 = !only_256;
             opts.max_frames = max_frames;
+            opts.deglare_glasses = deglare_glasses;
 
             let manifest = prepare_avatar(&video, &avatar_dir, &vae_model, &opts)
                 .with_context(|| format!("failed to prepare avatar from {}", video.display()))?;

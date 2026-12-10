@@ -376,8 +376,8 @@ impl RenderConfig {
     }
 
     /// Creates the recommended high-definition default configuration for LatentSync 1.6
-    /// (`512px`, `12` steps, Dynamic CFG `1.5 -> 1.0` over first 6 steps, same-timestamp
-    /// reference frame, `vae_decode_batch = 2`).
+    /// (`512px`, `16` steps, Fixed CFG `2.5` to overcome closed-mouth reference priors on
+    /// calm desktop avatars, same-timestamp reference frame, `vae_decode_batch = 2`).
     ///
     /// # Examples
     ///
@@ -387,7 +387,7 @@ impl RenderConfig {
     /// let cfg = RenderConfig::latentsync_default();
     /// assert_eq!(cfg.engine, EngineKind::LatentSyncV16);
     /// assert_eq!(cfg.resolution, 512);
-    /// assert_eq!(cfg.steps, 12);
+    /// assert_eq!(cfg.steps, 16);
     /// assert!(cfg.validate().is_ok());
     /// ```
     #[must_use]
@@ -395,13 +395,9 @@ impl RenderConfig {
         Self {
             engine: EngineKind::LatentSyncV16,
             resolution: EngineKind::LatentSyncV16.native_resolution(),
-            steps: 12,
+            steps: 16,
             sampler: SamplerKind::Ddim,
-            guidance: GuidanceSchedule::Dynamic {
-                early_steps: 6,
-                early_scale: 1.5,
-                late_scale: 1.0,
-            },
+            guidance: GuidanceSchedule::Fixed { scale: 2.5 },
             reference_policy: ReferenceFramePolicy::SameTimestampFrame,
             enhance: EnhanceMode::None,
             seed: 1247,

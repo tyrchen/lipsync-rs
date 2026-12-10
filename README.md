@@ -50,6 +50,7 @@ Runs Apple Vision / Core ML 76-point face tracking (~135 fps on M5 Pro), automat
 lipsync prepare avatar_source.mp4 \
   --out ./my_avatar.avatar \
   --name my_avatar \
+  --deglare-glasses \
   --models-dir ./weights
 ```
 
@@ -81,7 +82,7 @@ lipsync render \
   --codec hevc-alpha \
   --models-dir ./weights
 
-# High-definition 512px LatentSync 1.6 full-frame render (12 steps, Dynamic CFG 1.5->1.0)
+# High-definition 512px LatentSync 1.6 full-frame render (16 steps, Fixed CFG 2.5)
 lipsync render \
   --avatar ./my_avatar.avatar \
   --audio narration_48k.wav \

@@ -258,6 +258,73 @@ pub fn transcode_source_frames_mov(src: &Path, dst: &Path, target_fps: u32) -> R
     Ok(())
 }
 
+/// Encodes preprocessed `RGB24` frames directly to a `target_fps` VideoToolbox H.264 `.mov`
+/// (used when preprocessing such as `--deglare-glasses` modifies source background frames).
+///
+/// # Errors
+///
+/// Returns [`VideoError::Ffmpeg`] or [`VideoError::Io`] if encoding fails.
+pub fn encode_source_frames_rgb24_mov(
+    frames: &[Vec<u8>],
+    width: u32,
+    height: u32,
+    target_fps: u32,
+    dst: &Path,
+) -> Result<()> {
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            &format!("{width}x{height}"),
+            "-r",
+            &target_fps.to_string(),
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            "12M",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(dst)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| VideoError::Io {
+            path: dst.to_path_buf(),
+            source,
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        for frame in frames {
+            stdin.write_all(frame).map_err(|source| VideoError::Io {
+                path: dst.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    let out = child.wait_with_output().map_err(|source| VideoError::Io {
+        path: dst.to_path_buf(),
+        source,
+    })?;
+    if !out.status.success() {
+        return Err(VideoError::Ffmpeg {
+            tool: "ffmpeg",
+            message: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Streaming VideoToolbox video writer accepting tightly-packed `RGBA8` frames from the GPU
 /// compositor and muxing optional WAV audio in a single pass.
 #[derive(Debug)]
