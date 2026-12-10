@@ -57,6 +57,9 @@ pub struct PrepareRequest {
     /// Optional cap on source frames to prepare.
     #[serde(default)]
     pub max_frames: Option<usize>,
+    /// Remove blue-violet anti-blue-light screen reflection from eyeglasses.
+    #[serde(default)]
+    pub deglare_glasses: bool,
 }
 
 /// Request payload for `POST /v1/render`.
@@ -170,6 +173,7 @@ impl GpuActorHandle {
                             opts.encode_256 = req.encode_256;
                             opts.encode_512 = req.encode_512;
                             opts.max_frames = req.max_frames;
+                            opts.deglare_glasses = req.deglare_glasses;
                             let res = engine
                                 .prepare_avatar(&req.source_video, &req.output_dir, &opts)
                                 .map_err(|e| e.to_string());

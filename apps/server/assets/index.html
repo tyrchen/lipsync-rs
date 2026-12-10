@@ -1,0 +1,1661 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lipsync Studio — 本地数字人与口型视频工作台</title>
+<style>
+  :root {
+    --bg: #faf9f5;
+    --surface: #ffffff;
+    --surface-2: #f4f1ea;
+    --surface-3: #ece7dc;
+    --border: #e6e1d6;
+    --border-hi: #d3ccbe;
+    --text: #1f1d1a;
+    --muted: #6f6a61;
+    --accent: #c96442;
+    --accent-hover: #b55434;
+    --accent-bg: #fbf1ec;
+    --accent-border: rgba(201, 100, 66, 0.36);
+    --amber: #9c6322;
+    --amber-bg: #fbf4e6;
+    --ok: #2d7a56;
+    --ok-bg: #edf7f1;
+    --danger: #b93b2f;
+    --danger-bg: #fdf1f0;
+    --shadow-sm: 0 1px 2px rgba(28, 24, 18, 0.04);
+    --shadow-md: 0 2px 10px rgba(28, 24, 18, 0.045), 0 1px 2px rgba(28, 24, 18, 0.03);
+    --radius: 14px;
+    --serif: "Iowan Old Style", "New York", "Songti SC", "STSong", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 14.5px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .app {
+    width: 100%; max-width: 1480px; margin: 0 auto;
+    padding: 18px clamp(18px, 3vw, 40px) 60px;
+  }
+
+  /* Topbar */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; flex-wrap: wrap; margin-bottom: 20px;
+    padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 11px;
+    background: var(--accent); color: #fffaf6;
+    display: grid; place-items: center; font-weight: 700;
+    font-family: var(--serif); font-size: 16px; letter-spacing: -0.4px;
+    box-shadow: 0 2px 8px rgba(201, 100, 66, 0.26);
+  }
+  .brand-title {
+    font-family: var(--serif); font-size: 19px; font-weight: 700;
+    letter-spacing: -0.2px; color: var(--text); line-height: 1.2;
+  }
+  .status-inline {
+    display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    font-size: 12.5px; color: var(--muted); margin-top: 2px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-hi); flex-shrink: 0; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-bg); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-bg); }
+
+  .nav-tabs {
+    display: inline-flex; background: var(--surface-2); padding: 4px;
+    border-radius: 12px; border: 1px solid var(--border); gap: 4px;
+  }
+  .nav-tab {
+    display: inline-flex; align-items: center; gap: 7px;
+    border: none; background: transparent; color: var(--muted);
+    padding: 8px 18px; border-radius: 9px; font-weight: 600; font-size: 14px;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.active {
+    background: var(--surface); color: var(--text);
+    box-shadow: var(--shadow-sm);
+  }
+  .badge-count {
+    font-size: 11px; font-family: var(--mono); font-weight: 700;
+    padding: 1px 7px; border-radius: 999px;
+    background: var(--accent-bg); color: var(--accent);
+  }
+
+  .topbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pill-btn {
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--muted); padding: 6px 12px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: all 0.15s; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .pill-btn:hover { border-color: var(--border-hi); color: var(--text); background: var(--surface-2); }
+  .lang-switch {
+    display: inline-flex; background: var(--surface-2); padding: 3px;
+    border-radius: 999px; border: 1px solid var(--border);
+  }
+  .lang-btn {
+    border: none; background: transparent; color: var(--muted);
+    padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    cursor: pointer;
+  }
+  .lang-btn.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+
+  /* Grid */
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .workspace-grid {
+    display: grid; grid-template-columns: minmax(390px, 470px) minmax(0, 1fr);
+    gap: 20px; align-items: start;
+  }
+  .workspace-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  @media (max-width: 1060px) { .workspace-grid { grid-template-columns: 1fr; } }
+
+  /* Card */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px 20px;
+    box-shadow: var(--shadow-md);
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .card-title {
+    font-family: var(--serif); font-size: 16.5px; font-weight: 700;
+    color: var(--text); margin: 0;
+  }
+  .card-sub { font-size: 12.5px; color: var(--muted); }
+
+  /* Controls */
+  .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+  .field label { font-size: 12.5px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+  .input, .select, .textarea {
+    width: 100%; border: 1px solid var(--border); background: var(--bg);
+    border-radius: 10px; padding: 9px 12px; color: var(--text);
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .input:focus, .select:focus, .textarea:focus {
+    outline: none; border-color: var(--accent); background: var(--surface);
+  }
+  .textarea { min-height: 92px; resize: vertical; line-height: 1.55; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1 1 0; min-width: 0; }
+
+  /* Buttons */
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    padding: 9px 15px; border-radius: 10px; font-weight: 600; font-size: 13.5px;
+    cursor: pointer; transition: all 0.15s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--border-hi); background: var(--surface-2); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent); border-color: var(--accent); color: #fffaf6;
+    box-shadow: 0 2px 8px rgba(201, 100, 66, 0.25);
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-danger { color: var(--danger); border-color: rgba(185, 59, 47, 0.3); background: var(--danger-bg); }
+  .btn-danger:hover:not(:disabled) { background: #fae2e0; }
+  .btn-sm { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
+  .btn-lg { padding: 12px 20px; font-size: 15px; width: 100%; border-radius: 12px; }
+
+  /* Segmented Pills */
+  .seg {
+    display: flex; background: var(--surface-2); padding: 3px;
+    border-radius: 10px; border: 1px solid var(--border); gap: 3px;
+  }
+  .seg-btn {
+    flex: 1; border: none; background: transparent; color: var(--muted);
+    padding: 7px 10px; border-radius: 7px; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: all 0.15s; text-align: center;
+  }
+  .seg-btn.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+
+  /* Avatar Strip Picker */
+  .avatar-strip {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 10px;
+  }
+  .avatar-chip {
+    border: 1.5px solid var(--border); background: var(--bg);
+    border-radius: 11px; padding: 6px; cursor: pointer; text-align: left;
+    transition: all 0.15s; display: flex; flex-direction: column; gap: 5px;
+  }
+  .avatar-chip:hover { border-color: var(--border-hi); }
+  .avatar-chip.selected {
+    border-color: var(--accent); background: var(--accent-bg);
+    box-shadow: 0 0 0 2px rgba(201, 100, 66, 0.14);
+  }
+  .avatar-chip img {
+    width: 100%; aspect-ratio: 4/3; object-fit: cover; border-radius: 7px;
+    background: var(--surface-3); display: block;
+  }
+  .avatar-chip-name {
+    font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .avatar-chip-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+
+  /* Engine Cards */
+  .engine-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .engine-opt {
+    border: 1.5px solid var(--border); background: var(--bg);
+    border-radius: 11px; padding: 10px 12px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    transition: all 0.15s; text-align: left;
+  }
+  .engine-opt:hover { border-color: var(--border-hi); }
+  .engine-opt.selected { border-color: var(--accent); background: var(--accent-bg); }
+  .engine-opt.disabled { opacity: 0.45; cursor: not-allowed; }
+  .engine-opt-title { font-weight: 700; font-size: 13.5px; }
+  .engine-opt-desc { font-size: 12px; color: var(--muted); }
+  .tag {
+    font-size: 11px; font-family: var(--mono); font-weight: 600;
+    padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+    background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+  }
+  .tag.ok { background: var(--ok-bg); color: var(--ok); border-color: rgba(45, 122, 86, 0.25); }
+  .tag.accent { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-border); }
+  .tag.warn { background: var(--amber-bg); color: var(--amber); border-color: rgba(156, 99, 34, 0.25); }
+
+  /* VoxCPM Box */
+  .vox-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 8px 11px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    margin-bottom: 10px; font-size: 12.5px;
+  }
+  .vox-url-edit { display: none; margin-bottom: 10px; }
+  .vox-url-edit.open { display: flex; gap: 6px; }
+
+  /* Dropzone */
+  .dropzone {
+    border: 1.5px dashed var(--border-hi); border-radius: 11px;
+    padding: 20px 14px; text-align: center; background: var(--bg);
+    cursor: pointer; transition: all 0.15s; color: var(--muted);
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--accent); background: var(--accent-bg); color: var(--text); }
+  .dropzone input[type=file] { display: none; }
+
+  /* Preview Stage */
+  .stage-box {
+    border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
+    min-height: 340px; display: grid; place-items: center; position: relative;
+    background: #181715;
+  }
+  .stage-box.bg-checker {
+    background-color: #d7d2c8;
+    background-image:
+      linear-gradient(45deg, #ece8df 25%, transparent 25%),
+      linear-gradient(-45deg, #ece8df 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #ece8df 75%),
+      linear-gradient(-45deg, transparent 75%, #ece8df 75%);
+    background-size: 24px 24px;
+    background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+  }
+  .stage-box.bg-light { background: #f4f1ea; }
+  .stage-box video {
+    max-width: 100%; max-height: 460px; display: block;
+    border-radius: 6px;
+  }
+  .stage-empty {
+    text-align: center; color: #b9b3a7; padding: 48px 24px; max-width: 380px;
+  }
+  .stage-box.bg-checker .stage-empty, .stage-box.bg-light .stage-empty { color: var(--muted); }
+
+  /* Job Banner */
+  .job-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-radius: 11px; margin-bottom: 14px;
+    background: var(--accent-bg); border: 1px solid var(--accent-border);
+  }
+  .job-banner.active { display: flex; }
+  .job-banner.error { background: var(--danger-bg); border-color: rgba(185, 59, 47, 0.35); color: var(--danger); }
+  .spinner {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2.5px solid rgba(201, 100, 66, 0.25); border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite; flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Telemetry bar */
+  .meta-strip {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
+  .quote-box {
+    margin-top: 10px; padding: 9px 12px; border-radius: 9px;
+    background: var(--surface-2); font-size: 13px; color: var(--text);
+    border-left: 3px solid var(--accent);
+  }
+
+  /* Clips History */
+  .clips-list { display: flex; flex-direction: column; gap: 8px; max-height: 440px; overflow-y: auto; }
+  .clip-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--bg); cursor: pointer; transition: all 0.15s;
+  }
+  .clip-item:hover { border-color: var(--border-hi); background: var(--surface-2); }
+  .clip-item.selected { border-color: var(--accent); background: var(--accent-bg); }
+  .clip-title { font-weight: 600; font-size: 13.5px; margin-bottom: 2px; }
+  .clip-sub { font-size: 11.5px; color: var(--muted); font-family: var(--mono); display: flex; gap: 8px; flex-wrap: wrap; }
+
+  /* Webcam Recorder */
+  .cam-wrap {
+    position: relative; border-radius: 12px; overflow: hidden;
+    background: #1a1816; aspect-ratio: 16/9; display: grid; place-items: center;
+    border: 1px solid var(--border); margin-bottom: 12px;
+  }
+  .cam-wrap video { width: 100%; height: 100%; object-fit: cover; }
+  .cam-wrap video.mirror { transform: scaleX(-1); }
+  .cam-guide {
+    position: absolute; inset: 0; pointer-events: none;
+    display: grid; place-items: center;
+  }
+  .cam-badge {
+    position: absolute; top: 10px; left: 10px;
+    background: rgba(20, 18, 16, 0.72); color: #fff;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    font-family: var(--mono); display: inline-flex; align-items: center; gap: 6px;
+  }
+  .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #e5484d; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
+  .cam-countdown {
+    position: absolute; inset: 0; display: none; place-items: center;
+    background: rgba(20, 18, 16, 0.45); color: #fff;
+    font-family: var(--serif); font-size: 72px; font-weight: 700;
+  }
+  .cam-countdown.active { display: grid; }
+  .meter {
+    height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .meter-fill { height: 100%; width: 0%; background: var(--ok); transition: width 0.08s; }
+
+  /* Avatar Library Grid */
+  .avatar-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+  .avatar-card {
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column;
+  }
+  .avatar-card img { width: 100%; aspect-ratio: 16/10; object-fit: cover; background: var(--surface-3); display: block; }
+  .avatar-card-body { padding: 12px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .avatar-card-title { font-weight: 700; font-size: 14.5px; }
+  .avatar-card-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+
+  details.adv {
+    border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+    background: var(--bg); margin-bottom: 12px;
+  }
+  details.adv summary {
+    cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted);
+    user-select: none;
+  }
+  details.adv[open] summary { margin-bottom: 10px; color: var(--text); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .check-row {
+    display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;
+    padding: 4px 0;
+  }
+  .check-row input { accent-color: var(--accent); width: 15px; height: 15px; }
+  .toast {
+    position: fixed; bottom: 22px; right: 24px; z-index: 99;
+    background: var(--text); color: #fffaf6; padding: 10px 16px;
+    border-radius: 10px; font-size: 13.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+    opacity: 0; transform: translateY(10px); pointer-events: none;
+    transition: all 0.2s;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  audio.preview-audio { width: 100%; height: 36px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">LS</div>
+      <div>
+        <div class="brand-title">Lipsync Studio</div>
+        <div class="status-inline">
+          <span class="dot" id="gpuDot"></span>
+          <span id="gpuStatusText">连接本地 GPU 引擎中…</span>
+        </div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="render" onclick="switchTab('render')">
+        <span data-i18n="tabRender">生成工作台</span>
+        <span class="badge-count" id="clipsCount">0</span>
+      </button>
+      <button class="nav-tab" data-tab="avatars" onclick="switchTab('avatars')">
+        <span data-i18n="tabAvatars">数字人库</span>
+        <span class="badge-count" id="avatarsCount">0</span>
+      </button>
+    </nav>
+
+    <div class="topbar-right">
+      <button class="pill-btn" onclick="unloadGpu()" title="释放常驻 U-Net 显存">
+        <span data-i18n="btnUnload">释放显存</span>
+      </button>
+      <a class="pill-btn" href="/docs" target="_blank">API Docs</a>
+      <div class="lang-switch">
+        <button class="lang-btn active" data-lang="zh" onclick="setLang('zh')">中文</button>
+        <button class="lang-btn" data-lang="en" onclick="setLang('en')">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- TAB 1: RENDER STUDIO -->
+  <section class="tab-panel active" id="panel-render">
+    <div class="workspace-grid">
+      <!-- Left Controls -->
+      <div class="workspace-col">
+        <!-- 1. Avatar Picker -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secAvatar">1. 选择数字人</h2>
+            <button class="btn btn-sm" onclick="switchTab('avatars')" data-i18n="btnNewAvatar">+ 录制 / 上传</button>
+          </div>
+          <div id="avatarPickerContainer" class="avatar-strip"></div>
+        </div>
+
+        <!-- 2. Audio Source -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secAudio">2. 配音来源</h2>
+          </div>
+          <div class="seg" style="margin-bottom: 12px;">
+            <button class="seg-btn active" data-asrc="voxcpm" onclick="switchAudioSource('voxcpm')" data-i18n="srcVoxcpm">VoxCPM 语音</button>
+            <button class="seg-btn" data-asrc="upload" onclick="switchAudioSource('upload')" data-i18n="srcUpload">上传音频</button>
+            <button class="seg-btn" data-asrc="mic" onclick="switchAudioSource('mic')" data-i18n="srcMic">麦克风录音</button>
+          </div>
+
+          <!-- VoxCPM panel -->
+          <div id="asrc-voxcpm">
+            <div class="vox-bar">
+              <div class="row" style="gap:7px;">
+                <span class="dot" id="voxDot"></span>
+                <span id="voxStatusText">检测本地 voxcpm 服务…</span>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button class="btn btn-sm" onclick="toggleVoxUrlEdit()" data-i18n="btnConfig">地址</button>
+                <button class="btn btn-sm" onclick="refreshVoxcpm()" data-i18n="btnRefresh">刷新</button>
+              </div>
+            </div>
+            <div class="vox-url-edit" id="voxUrlEdit">
+              <input class="input grow" id="voxUrlInput" placeholder="http://127.0.0.1:8080" />
+              <button class="btn btn-sm btn-primary" onclick="applyVoxUrl()" data-i18n="btnApply">连接</button>
+            </div>
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div class="field" style="margin:0;">
+                <label data-i18n="lblVoice">克隆音色 / 预设</label>
+                <select class="select" id="voxVoiceSelect"></select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label><span data-i18n="lblSpeed">语速</span><span id="voxSpeedVal" class="tag">1.00×</span></label>
+                <input type="range" id="voxSpeed" min="0.7" max="1.4" step="0.05" value="1.0" oninput="document.getElementById('voxSpeedVal').textContent=Number(this.value).toFixed(2)+'×'" />
+              </div>
+            </div>
+            <div class="field">
+              <label>
+                <span data-i18n="lblScript">台词文案（支持 ⌘+Enter 一键生成）</span>
+                <span id="scriptChars" class="hint">0 字</span>
+              </label>
+              <textarea class="textarea" id="voxText" placeholder="输入你想让数字人说的话，例如：大家好，今天我们来聊聊如何用纯 Rust 和 Apple Silicon Metal 打造极速本地数字人引擎…" oninput="onVoxTextInput()"></textarea>
+            </div>
+            <div class="row" style="justify-content:space-between;">
+              <button class="btn btn-sm" id="btnPreviewTts" onclick="previewVoxcpmTts()" data-i18n="btnPreviewVoice">先试听配音</button>
+              <span class="hint" id="ttsPreviewMeta"></span>
+            </div>
+            <audio id="ttsAudioPreview" class="preview-audio" controls style="display:none;"></audio>
+          </div>
+
+          <!-- Upload Audio panel -->
+          <div id="asrc-upload" style="display:none;">
+            <label class="dropzone" id="audioDropzone">
+              <input type="file" id="audioFileInput" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" onchange="handleAudioFile(this.files[0])" />
+              <div style="font-weight:600;margin-bottom:4px;" data-i18n="dropAudioTitle">点击或拖拽音频文件到这里</div>
+              <div class="hint">支持 WAV / MP3 / M4A / OGG（自动转码 48 kHz WAV）</div>
+            </label>
+            <div id="uploadedAudioInfo" class="hint" style="margin-top:8px;"></div>
+            <audio id="uploadAudioPreview" class="preview-audio" controls style="display:none;"></audio>
+          </div>
+
+          <!-- Mic panel -->
+          <div id="asrc-mic" style="display:none;">
+            <div class="row" style="margin-bottom:10px;">
+              <button class="btn btn-primary" id="btnMicRec" onclick="toggleMicRecord()" data-i18n="btnMicStart">开始录音</button>
+              <span id="micTimer" class="tag">00:00</span>
+              <span id="micStatus" class="hint"></span>
+            </div>
+            <div class="meter"><div class="meter-fill" id="micMeter"></div></div>
+            <audio id="micAudioPreview" class="preview-audio" controls style="display:none;"></audio>
+          </div>
+        </div>
+
+        <!-- 3. Engine & Output Settings -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secEngine">3. 引擎与画幅</h2>
+          </div>
+
+          <div class="engine-grid" style="margin-bottom: 12px;">
+            <button class="engine-opt selected" data-eng="musetalk-gfpgan" onclick="selectEngine('musetalk-gfpgan')">
+              <div>
+                <div class="engine-opt-title">MuseTalk 1.5 + MLX GFPGAN 512px</div>
+                <div class="engine-opt-desc" data-i18n="engGfpganDesc">推荐 · 嘴唇与牙齿高清修复，~10 fps</div>
+              </div>
+              <span class="tag accent">HD PiP</span>
+            </button>
+            <button class="engine-opt" data-eng="musetalk" onclick="selectEngine('musetalk')">
+              <div>
+                <div class="engine-opt-title">MuseTalk 1.5 极速版</div>
+                <div class="engine-opt-desc" data-i18n="engMtDesc">超快批量渲染 · ~18.8 fps，适合小尺寸画中画</div>
+              </div>
+              <span class="tag ok">Fast</span>
+            </button>
+            <button class="engine-opt" data-eng="latentsync" onclick="selectEngine('latentsync')">
+              <div>
+                <div class="engine-opt-title">LatentSync 1.6（512px 3D 扩散）</div>
+                <div class="engine-opt-desc" data-i18n="engLsDesc">10 步 DeepCache · 全屏/特写高写实，~1.2 fps</div>
+              </div>
+              <span class="tag">Cinema</span>
+            </button>
+          </div>
+
+          <div class="grid-2" style="margin-bottom: 12px;">
+            <div class="field" style="margin:0;">
+              <label data-i18n="lblLayout">画幅布局</label>
+              <select class="select" id="layoutSelect" onchange="onLayoutChange()">
+                <option value="circle">圆形透明 PiP（右下角露脸）</option>
+                <option value="rounded">圆角矩形透明 PiP</option>
+                <option value="full">全画面 Full Frame</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label data-i18n="lblCodec">视频编码</label>
+              <select class="select" id="codecSelect">
+                <option value="hevc-alpha">HEVC + Alpha (.mov 透明)</option>
+                <option value="prores4444">ProRes 4444 (.mov 剪辑母带)</option>
+                <option value="h264">H.264 (.mp4 通用)</option>
+                <option value="hevc">HEVC (.mp4 高压缩)</option>
+              </select>
+            </div>
+          </div>
+
+          <details class="adv">
+            <summary data-i18n="advTitle">高级参数（风格预设、PiP 尺寸、口型幅度、步数）</summary>
+            <div class="grid-2">
+              <div class="field">
+                <label>风格预设</label>
+                <select class="select" id="presetSelect">
+                  <option value="tech-talk">tech-talk（沉稳技术讲解）</option>
+                  <option value="default">default（标准口型）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>PiP 尺寸 (px)</label>
+                <input class="input" type="number" id="pipSizeInput" value="320" min="160" max="1080" step="16" />
+              </div>
+              <div class="field">
+                <label>GFPGAN 融合权重</label>
+                <input class="input" type="number" id="gfpganBlendInput" value="0.85" min="0" max="1" step="0.05" />
+              </div>
+              <div class="field">
+                <label>LatentSync 步数</label>
+                <input class="input" type="number" id="lsStepsInput" value="10" min="6" max="30" />
+              </div>
+            </div>
+          </details>
+
+          <button class="btn btn-primary btn-lg" id="btnGenerate" onclick="startRender()">
+            <span data-i18n="btnGenerate">生成数字人视频</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Preview & History -->
+      <div class="workspace-col">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secPreview">预览舞台</h2>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-sm" onclick="setStageBg('dark')" data-i18n="bgDark">深色</button>
+              <button class="btn btn-sm" onclick="setStageBg('checker')" data-i18n="bgChecker">透明棋盘</button>
+              <button class="btn btn-sm" onclick="setStageBg('light')" data-i18n="bgLight">浅色</button>
+            </div>
+          </div>
+
+          <div class="job-banner" id="renderJobBanner">
+            <div class="row" style="gap:10px;">
+              <div class="spinner" id="renderJobSpinner"></div>
+              <div>
+                <div style="font-weight:700;font-size:13.5px;" id="renderJobTitle"></div>
+                <div class="hint" id="renderJobStage"></div>
+              </div>
+            </div>
+            <span class="tag accent" id="renderJobElapsed">0.0s</span>
+          </div>
+
+          <div class="stage-box" id="stageBox">
+            <div class="stage-empty" id="stageEmpty">
+              <div style="font-family:var(--serif);font-size:18px;font-weight:700;margin-bottom:6px;" data-i18n="emptyStageTitle">准备就绪</div>
+              <div class="hint" style="color:inherit;" data-i18n="emptyStageDesc">选择左侧数字人并输入台词（或上传音频），点击「生成数字人视频」即可实时预览与下载。</div>
+            </div>
+            <video id="previewVideo" controls playsinline loop style="display:none;"></video>
+          </div>
+
+          <div id="clipMetaArea" style="display:none;">
+            <div class="meta-strip">
+              <span class="tag accent" id="metaEngine"></span>
+              <span class="tag" id="metaRes"></span>
+              <span class="tag" id="metaDur"></span>
+              <span class="tag ok" id="metaFps"></span>
+              <span class="tag" id="metaSize"></span>
+              <div style="flex:1;"></div>
+              <a class="btn btn-sm btn-primary" id="btnDownloadClip" download data-i18n="btnDownload">下载视频</a>
+            </div>
+            <div class="quote-box" id="metaQuote" style="display:none;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secHistory">生成历史</h2>
+            <button class="btn btn-sm" onclick="refreshOutputs()" data-i18n="btnRefresh">刷新</button>
+          </div>
+          <div id="clipsList" class="clips-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: AVATARS LIBRARY & RECORDER -->
+  <section class="tab-panel" id="panel-avatars">
+    <div class="workspace-grid">
+      <!-- Left: Create Avatar -->
+      <div class="workspace-col">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secCreateAvatar">创建新数字人</h2>
+          </div>
+
+          <div class="seg" style="margin-bottom: 14px;">
+            <button class="seg-btn active" data-avmode="webcam" onclick="switchAvatarMode('webcam')" data-i18n="avWebcam">摄像头录制</button>
+            <button class="seg-btn" data-avmode="upload" onclick="switchAvatarMode('upload')" data-i18n="avUpload">上传视频</button>
+            <button class="seg-btn" data-avmode="import" onclick="switchAvatarMode('import')" data-i18n="avImport">导入已有</button>
+          </div>
+
+          <div class="job-banner" id="prepareJobBanner">
+            <div class="row" style="gap:10px;">
+              <div class="spinner" id="prepareJobSpinner"></div>
+              <div>
+                <div style="font-weight:700;font-size:13.5px;" id="prepareJobTitle"></div>
+                <div class="hint" id="prepareJobStage"></div>
+              </div>
+            </div>
+            <span class="tag accent" id="prepareJobElapsed">0.0s</span>
+          </div>
+
+          <!-- Webcam Mode -->
+          <div id="avmode-webcam">
+            <div class="cam-wrap">
+              <video id="camLiveVideo" class="mirror" autoplay muted playsinline style="display:none;"></video>
+              <video id="camReviewVideo" controls playsinline loop style="display:none;"></video>
+              <div id="camPlaceholder" style="color:#b9b3a7;text-align:center;padding:20px;">
+                <div style="font-weight:600;margin-bottom:4px;" data-i18n="camOffTitle">点击下方「打开摄像头」开始录制</div>
+                <div class="hint" style="color:#9c968b;" data-i18n="camOffTip">建议固定机位、自然说话 10–15 秒，头部轻微晃动即可</div>
+              </div>
+              <div class="cam-guide" id="camGuide" style="display:none;">
+                <svg viewBox="0 0 320 180" width="100%" height="100%">
+                  <ellipse cx="160" cy="86" rx="46" ry="60" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1.5" stroke-dasharray="5 4"/>
+                  <line x1="160" y1="20" x2="160" y2="30" stroke="rgba(255,255,255,0.45)" stroke-width="1"/>
+                </svg>
+              </div>
+              <div class="cam-badge" id="camRecBadge" style="display:none;">
+                <span class="rec-dot"></span>
+                <span id="camRecTimer">00:00</span>
+              </div>
+              <div class="cam-countdown" id="camCountdown">3</div>
+            </div>
+            <div class="meter"><div class="meter-fill" id="camAudioMeter"></div></div>
+            <div class="row" style="margin-bottom:14px;">
+              <button class="btn" id="btnCamOpen" onclick="openWebcam()" data-i18n="btnCamOpen">打开摄像头</button>
+              <button class="btn btn-primary" id="btnCamRec" onclick="startOrStopWebcamRec()" disabled data-i18n="btnCamRec">开始录制 (10–15s)</button>
+              <button class="btn" id="btnCamRetake" onclick="retakeWebcam()" style="display:none;" data-i18n="btnRetake">重录</button>
+            </div>
+          </div>
+
+          <!-- Upload Mode -->
+          <div id="avmode-upload" style="display:none;margin-bottom:14px;">
+            <label class="dropzone" id="videoDropzone">
+              <input type="file" id="videoFileInput" accept="video/*,.mov,.mp4,.webm" onchange="handleVideoFile(this.files[0])" />
+              <div style="font-weight:600;margin-bottom:4px;" data-i18n="dropVideoTitle">点击或拖拽说话视频到这里</div>
+              <div class="hint">支持 .mov / .mp4 / .webm，推荐 10–15 秒自然说话录像</div>
+            </label>
+            <div id="uploadedVideoName" class="hint" style="margin-top:8px;"></div>
+          </div>
+
+          <!-- Import Existing .avatar Mode -->
+          <div id="avmode-import" style="display:none;margin-bottom:14px;">
+            <div class="field">
+              <label data-i18n="lblImportPath">本机已有 `.avatar` 目录绝对路径</label>
+              <input class="input" id="importAvatarPath" placeholder="/path/to/my_avatar.avatar" />
+            </div>
+            <div class="field">
+              <label data-i18n="lblImportName">数字人名称（可选）</label>
+              <input class="input" id="importAvatarName" placeholder="例如：tian1" />
+            </div>
+            <button class="btn btn-primary btn-lg" onclick="importExistingAvatar()" data-i18n="btnImportAvatar">一键导入数字人</button>
+          </div>
+
+          <!-- Shared Build Form (Webcam + Upload) -->
+          <div id="avatarBuildForm">
+            <div class="field">
+              <label data-i18n="lblAvatarName">数字人名称</label>
+              <input class="input" id="avatarNameInput" placeholder="例如：Tyr 桌面出镜" />
+            </div>
+            <label class="check-row">
+              <input type="checkbox" id="chkDeglare" checked />
+              <span data-i18n="chkDeglare">自动去除眼镜蓝光反光（推荐）</span>
+            </label>
+            <label class="check-row" style="margin-bottom:12px;">
+              <input type="checkbox" id="chkEncode512" checked />
+              <span data-i18n="chkEncode512">同时预编码 512px LatentSync 缓存（支持双引擎切换）</span>
+            </label>
+            <button class="btn btn-primary btn-lg" id="btnBuildAvatar" onclick="buildAvatar()" disabled data-i18n="btnBuildAvatar">
+              构建数字人快照
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Avatars Library -->
+      <div class="workspace-col">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="secAvatarLib">我的数字人库</h2>
+            <button class="btn btn-sm" onclick="refreshAvatars()" data-i18n="btnRefresh">刷新</button>
+          </div>
+          <div id="avatarCards" class="avatar-cards"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const I18N = {
+  zh: {
+    tabRender: '生成工作台', tabAvatars: '数字人库', btnUnload: '释放显存',
+    secAvatar: '1. 选择数字人', btnNewAvatar: '+ 录制 / 上传',
+    secAudio: '2. 配音来源', srcVoxcpm: 'VoxCPM 语音', srcUpload: '上传音频', srcMic: '麦克风录音',
+    btnConfig: '地址', btnRefresh: '刷新', btnApply: '连接',
+    lblVoice: '克隆音色 / 预设', lblSpeed: '语速', lblScript: '台词文案（支持 ⌘+Enter 一键生成）',
+    btnPreviewVoice: '先试听配音', dropAudioTitle: '点击或拖拽音频文件到这里',
+    btnMicStart: '开始录音', btnMicStop: '停止录音',
+    secEngine: '3. 引擎与画幅',
+    engGfpganDesc: '推荐 · 嘴唇与牙齿高清修复，~10 fps',
+    engMtDesc: '超快批量渲染 · ~18.8 fps，适合小尺寸画中画',
+    engLsDesc: '10 步 DeepCache · 全屏/特写高写实，~1.2 fps',
+    lblLayout: '画幅布局', lblCodec: '视频编码',
+    advTitle: '高级参数（风格预设、PiP 尺寸、口型幅度、步数）',
+    btnGenerate: '生成数字人视频', secPreview: '预览舞台',
+    bgDark: '深色', bgChecker: '透明棋盘', bgLight: '浅色',
+    emptyStageTitle: '准备就绪',
+    emptyStageDesc: '选择左侧数字人并输入台词（或上传音频），点击「生成数字人视频」即可实时预览与下载。',
+    btnDownload: '下载视频', secHistory: '生成历史',
+    secCreateAvatar: '创建新数字人', avWebcam: '摄像头录制', avUpload: '上传视频', avImport: '导入已有',
+    camOffTitle: '点击下方「打开摄像头」开始录制',
+    camOffTip: '建议固定机位、自然说话 10–15 秒，头部轻微晃动即可',
+    btnCamOpen: '打开摄像头', btnCamRec: '开始录制 (10–15s)', btnCamStop: '停止录制', btnRetake: '重录',
+    dropVideoTitle: '点击或拖拽说话视频到这里',
+    lblImportPath: '本机已有 .avatar 目录绝对路径', lblImportName: '数字人名称（可选）',
+    btnImportAvatar: '一键导入数字人', lblAvatarName: '数字人名称',
+    chkDeglare: '自动去除眼镜蓝光反光（推荐）',
+    chkEncode512: '同时预编码 512px LatentSync 缓存（支持双引擎切换）',
+    btnBuildAvatar: '构建数字人快照', secAvatarLib: '我的数字人库',
+    useAvatar: '去生成', deleteLabel: '删除',
+    stageTts: '正在调用本地 VoxCPM 合成你的克隆音色…',
+    stageRender: '正在 Apple Silicon GPU 上渲染口型与编码视频…',
+    stageTranscode: '正在转码视频为标准 25fps…',
+    stagePrepare: '正在运行 Core ML 人脸追踪与 VAE 潜空间预编码…',
+  },
+  en: {
+    tabRender: 'Render Studio', tabAvatars: 'Avatars', btnUnload: 'Unload GPU',
+    secAvatar: '1. Choose Avatar', btnNewAvatar: '+ Record / Upload',
+    secAudio: '2. Audio Source', srcVoxcpm: 'VoxCPM TTS', srcUpload: 'Upload Audio', srcMic: 'Mic Record',
+    btnConfig: 'URL', btnRefresh: 'Refresh', btnApply: 'Connect',
+    lblVoice: 'Cloned Voice / Preset', lblSpeed: 'Speed', lblScript: 'Narration Script (⌘+Enter to render)',
+    btnPreviewVoice: 'Preview Voice', dropAudioTitle: 'Click or drop an audio file here',
+    btnMicStart: 'Start Recording', btnMicStop: 'Stop Recording',
+    secEngine: '3. Engine & Framing',
+    engGfpganDesc: 'Recommended · Crisp 512px lips & teeth, ~10 fps',
+    engMtDesc: 'Ultra-fast batch PiP · ~18.8 fps',
+    engLsDesc: '10-step DeepCache · Cinema 512px close-up, ~1.2 fps',
+    lblLayout: 'Layout', lblCodec: 'Codec',
+    advTitle: 'Advanced (Preset, PiP Size, Blend, Steps)',
+    btnGenerate: 'Generate Video Clip', secPreview: 'Preview Stage',
+    bgDark: 'Dark', bgChecker: 'Alpha Grid', bgLight: 'Light',
+    emptyStageTitle: 'Ready to Render',
+    emptyStageDesc: 'Pick an avatar, type a script (or upload audio), and click Generate Video Clip.',
+    btnDownload: 'Download', secHistory: 'Generated Clips',
+    secCreateAvatar: 'Create New Avatar', avWebcam: 'Webcam Record', avUpload: 'Upload Video', avImport: 'Import Existing',
+    camOffTitle: 'Click "Open Camera" below to start',
+    camOffTip: 'Keep the camera steady and speak naturally for 10–15 seconds',
+    btnCamOpen: 'Open Camera', btnCamRec: 'Record (10–15s)', btnCamStop: 'Stop Recording', btnRetake: 'Retake',
+    dropVideoTitle: 'Click or drop a talking-head video here',
+    lblImportPath: 'Absolute path to an existing .avatar directory', lblImportName: 'Avatar Name (optional)',
+    btnImportAvatar: 'Import Avatar', lblAvatarName: 'Avatar Name',
+    chkDeglare: 'Remove blue-light eyeglasses glare (recommended)',
+    chkEncode512: 'Also pre-encode 512px LatentSync cache',
+    btnBuildAvatar: 'Build Avatar Snapshot', secAvatarLib: 'My Avatars',
+    useAvatar: 'Use', deleteLabel: 'Delete',
+    stageTts: 'Synthesizing cloned voice via local VoxCPM…',
+    stageRender: 'Rendering lip-sync on Apple Silicon GPU & VideoToolbox…',
+    stageTranscode: 'Normalizing source video to 25 fps…',
+    stagePrepare: 'Running Core ML 76-pt face tracking & VAE pre-encoding…',
+  }
+};
+
+const state = {
+  lang: localStorage.getItem('ls_lang') || 'zh',
+  info: null,
+  avatars: [],
+  outputs: [],
+  selectedAvatarId: localStorage.getItem('ls_avatar') || null,
+  selectedEngine: 'musetalk-gfpgan',
+  audioSource: 'voxcpm',
+  avatarMode: 'webcam',
+  voxUrl: localStorage.getItem('ls_vox_url') || '',
+  voxConnected: false,
+  voxVoices: [],
+  voxPresets: [],
+  ttsPreviewAudioId: null,
+  ttsPreviewKey: null,
+  uploadedAudioId: null,
+  micAudioId: null,
+  stagedVideoBlob: null,
+  stagedVideoExt: 'webm',
+  camStream: null,
+  camRecorder: null,
+  camChunks: [],
+  camRecTimerHandle: null,
+  camMeterRaf: null,
+  micStream: null,
+  micRecorder: null,
+  micChunks: [],
+  micTimerHandle: null,
+  activeRenderJobId: null,
+  activePrepareJobId: null,
+  selectedClipFilename: null,
+};
+
+function t(k) { return (I18N[state.lang] && I18N[state.lang][k]) || I18N.zh[k] || k; }
+
+function setLang(lang) {
+  state.lang = lang;
+  localStorage.setItem('ls_lang', lang);
+  document.querySelectorAll('.lang-btn').forEach(b => b.classList.toggle('active', b.dataset.lang === lang));
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    if (I18N[lang][key]) el.textContent = I18N[lang][key];
+  });
+  renderAvatarPicker();
+  renderAvatarCards();
+  renderClipsList();
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function switchTab(tab) {
+  document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + tab));
+}
+
+function switchAudioSource(src) {
+  state.audioSource = src;
+  document.querySelectorAll('[data-asrc]').forEach(b => b.classList.toggle('active', b.dataset.asrc === src));
+  ['voxcpm', 'upload', 'mic'].forEach(k => {
+    document.getElementById('asrc-' + k).style.display = k === src ? 'block' : 'none';
+  });
+}
+
+function switchAvatarMode(mode) {
+  state.avatarMode = mode;
+  document.querySelectorAll('[data-avmode]').forEach(b => b.classList.toggle('active', b.dataset.avmode === mode));
+  ['webcam', 'upload', 'import'].forEach(k => {
+    document.getElementById('avmode-' + k).style.display = k === mode ? 'block' : 'none';
+  });
+  document.getElementById('avatarBuildForm').style.display = mode === 'import' ? 'none' : 'block';
+  updateBuildBtn();
+}
+
+function selectEngine(eng) {
+  const btn = document.querySelector(`[data-eng="${eng}"]`);
+  if (btn && btn.classList.contains('disabled')) return;
+  state.selectedEngine = eng;
+  document.querySelectorAll('[data-eng]').forEach(b => b.classList.toggle('selected', b.dataset.eng === eng));
+  if (eng === 'latentsync') {
+    document.getElementById('layoutSelect').value = 'full';
+    onLayoutChange();
+  }
+}
+
+function onLayoutChange() {
+  const layout = document.getElementById('layoutSelect').value;
+  const codecEl = document.getElementById('codecSelect');
+  if (layout === 'full') {
+    if (codecEl.value === 'hevc-alpha' || codecEl.value === 'prores4444') codecEl.value = 'h264';
+  } else {
+    if (codecEl.value === 'h264' || codecEl.value === 'hevc') codecEl.value = 'hevc-alpha';
+  }
+}
+
+function setStageBg(mode) {
+  const box = document.getElementById('stageBox');
+  box.classList.remove('bg-checker', 'bg-light');
+  if (mode === 'checker') box.classList.add('bg-checker');
+  if (mode === 'light') box.classList.add('bg-light');
+}
+
+function fmtBytes(b) {
+  if (!b) return '0 B';
+  if (b >= 1e9) return (b / 1073741824).toFixed(2) + ' GiB';
+  if (b >= 1e6) return (b / 1048576).toFixed(1) + ' MB';
+  return (b / 1024).toFixed(0) + ' KB';
+}
+
+function fmtTime(secs) {
+  const s = Math.floor(secs || 0);
+  const m = Math.floor(s / 60);
+  return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+
+/* ---------- Info & VoxCPM ---------- */
+async function refreshInfo() {
+  try {
+    const r = await fetch('/v1/studio/info');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const info = await r.json();
+    state.info = info;
+    if (!state.voxUrl) {
+      state.voxUrl = info.voxcpmUrl;
+      document.getElementById('voxUrlInput').value = state.voxUrl;
+    }
+    const dot = document.getElementById('gpuDot');
+    dot.className = 'dot ok';
+    const nax = info.mlxNaxAvailable ? 'Metal 4 NAX' : 'Metal';
+    const mem = `${fmtBytes(info.activeMemoryBytes)} / ${fmtBytes(info.peakMemoryBytes)}`;
+    document.getElementById('gpuStatusText').textContent = `${info.chip} · ${nax} · GPU ${mem}`;
+
+    const caps = info.capabilities || {};
+    const hasGfpgan = caps.gfpganMlx || caps.gfpganCoreml;
+    document.querySelector('[data-eng="musetalk-gfpgan"]').classList.toggle('disabled', !caps.musetalk || !hasGfpgan);
+    document.querySelector('[data-eng="musetalk"]').classList.toggle('disabled', !caps.musetalk);
+    document.querySelector('[data-eng="latentsync"]').classList.toggle('disabled', !caps.latentsync);
+    if (!hasGfpgan && state.selectedEngine === 'musetalk-gfpgan') selectEngine('musetalk');
+  } catch (e) {
+    document.getElementById('gpuDot').className = 'dot err';
+    document.getElementById('gpuStatusText').textContent = 'Server offline: ' + e.message;
+  }
+}
+
+async function unloadGpu() {
+  try {
+    const r = await fetch('/v1/unload', { method: 'POST' });
+    const d = await r.json();
+    toast(`已释放常驻显存，当前活跃 ${fmtBytes(d.activeMemoryBytes)}`);
+    refreshInfo();
+  } catch (e) { toast('释放失败: ' + e.message); }
+}
+
+function toggleVoxUrlEdit() {
+  const el = document.getElementById('voxUrlEdit');
+  el.classList.toggle('open');
+  document.getElementById('voxUrlInput').value = state.voxUrl || 'http://127.0.0.1:8080';
+}
+
+function applyVoxUrl() {
+  const v = document.getElementById('voxUrlInput').value.trim();
+  if (v) {
+    state.voxUrl = v;
+    localStorage.setItem('ls_vox_url', v);
+  }
+  document.getElementById('voxUrlEdit').classList.remove('open');
+  refreshVoxcpm();
+}
+
+async function refreshVoxcpm() {
+  const q = state.voxUrl ? '?url=' + encodeURIComponent(state.voxUrl) : '';
+  try {
+    const r = await fetch('/v1/studio/voxcpm/status' + q);
+    const s = await r.json();
+    state.voxConnected = s.connected;
+    state.voxVoices = s.voices || [];
+    state.voxPresets = s.presets || [];
+    const dot = document.getElementById('voxDot');
+    const txt = document.getElementById('voxStatusText');
+    if (s.connected) {
+      dot.className = 'dot ok';
+      txt.textContent = `VoxCPM 已连接 (${s.url}) · ${state.voxVoices.length} 个克隆音色`;
+    } else {
+      dot.className = 'dot warn';
+      txt.textContent = `未检测到 VoxCPM (${s.url}) — 请先运行 voxcpm serve 或 voxcpm daemon start`;
+    }
+    populateVoxVoices();
+  } catch (e) {
+    document.getElementById('voxDot').className = 'dot err';
+    document.getElementById('voxStatusText').textContent = 'VoxCPM 检查失败';
+  }
+}
+
+function populateVoxVoices() {
+  const sel = document.getElementById('voxVoiceSelect');
+  const prev = sel.value || localStorage.getItem('ls_vox_voice') || '';
+  sel.innerHTML = '';
+  if (state.voxVoices.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = state.lang === 'zh' ? '已保存克隆音色' : 'Saved Cloned Voices';
+    state.voxVoices.forEach(v => {
+      const o = document.createElement('option');
+      o.value = 'voice:' + v.name;
+      o.textContent = v.name + (v.description ? ` — ${v.description}` : '');
+      grp.appendChild(o);
+    });
+    sel.appendChild(grp);
+  }
+  if (state.voxPresets.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = state.lang === 'zh' ? '内置风格预设' : 'Built-in Presets';
+    state.voxPresets.forEach(p => {
+      const o = document.createElement('option');
+      o.value = 'preset:' + p.id;
+      o.textContent = p.label || p.id;
+      grp.appendChild(o);
+    });
+    sel.appendChild(grp);
+  }
+  if (sel.options.length === 0) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = state.lang === 'zh' ? '默认音色（未发现保存音色）' : 'Default voice';
+    sel.appendChild(o);
+  } else if (prev && [...sel.options].some(o => o.value === prev)) {
+    sel.value = prev;
+  }
+  sel.onchange = () => {
+    localStorage.setItem('ls_vox_voice', sel.value);
+    state.ttsPreviewAudioId = null;
+  };
+}
+
+function getVoxTtsPayload() {
+  const text = document.getElementById('voxText').value.trim();
+  const sel = document.getElementById('voxVoiceSelect').value;
+  const speed = Number(document.getElementById('voxSpeed').value) || 1.0;
+  const payload = { url: state.voxUrl || undefined, text, speed };
+  if (sel.startsWith('voice:')) payload.voice = sel.slice(6);
+  else if (sel.startsWith('preset:')) payload.preset = sel.slice(7);
+  return payload;
+}
+
+function onVoxTextInput() {
+  const len = document.getElementById('voxText').value.trim().length;
+  document.getElementById('scriptChars').textContent = state.lang === 'zh' ? `${len} 字` : `${len} chars`;
+  state.ttsPreviewAudioId = null;
+}
+
+async function previewVoxcpmTts() {
+  const payload = getVoxTtsPayload();
+  if (!payload.text) { toast('请先输入台词文本'); return; }
+  const btn = document.getElementById('btnPreviewTts');
+  btn.disabled = true;
+  btn.textContent = state.lang === 'zh' ? '合成中…' : 'Synthesizing…';
+  try {
+    const r = await fetch('/v1/studio/voxcpm/tts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'TTS failed');
+    state.ttsPreviewAudioId = d.audioId;
+    state.ttsPreviewKey = JSON.stringify(payload);
+    const audio = document.getElementById('ttsAudioPreview');
+    audio.src = d.audioUrl + '?t=' + Date.now();
+    audio.style.display = 'block';
+    audio.play().catch(() => {});
+    const rtf = d.rtf ? ` · RTF ${d.rtf.toFixed(2)}` : '';
+    document.getElementById('ttsPreviewMeta').textContent = `${d.durationSecs.toFixed(2)}s${rtf}`;
+    toast('配音合成完成，可直接点击生成视频（无需重复合成）');
+  } catch (e) {
+    toast('VoxCPM 合成失败: ' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('btnPreviewVoice');
+  }
+}
+
+/* ---------- Upload & Mic Audio ---------- */
+async function handleAudioFile(file) {
+  if (!file) return;
+  const ext = (file.name.split('.').pop() || 'wav').toLowerCase();
+  document.getElementById('uploadedAudioInfo').textContent = `正在上传并转码 ${file.name}…`;
+  try {
+    const r = await fetch('/v1/studio/audio/upload?ext=' + encodeURIComponent(ext), {
+      method: 'POST', body: file,
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Upload failed');
+    state.uploadedAudioId = d.audioId;
+    document.getElementById('uploadedAudioInfo').textContent = `已就绪：${file.name} (${d.durationSecs.toFixed(2)}s, 48kHz WAV)`;
+    const aud = document.getElementById('uploadAudioPreview');
+    aud.src = d.audioUrl;
+    aud.style.display = 'block';
+    toast('音频已就绪');
+  } catch (e) {
+    document.getElementById('uploadedAudioInfo').textContent = '上传失败: ' + e.message;
+  }
+}
+
+async function toggleMicRecord() {
+  const btn = document.getElementById('btnMicRec');
+  if (state.micRecorder && state.micRecorder.state === 'recording') {
+    state.micRecorder.stop();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.micStream = stream;
+    state.micChunks = [];
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    state.micRecorder = rec;
+    const t0 = Date.now();
+    rec.ondataavailable = e => { if (e.data && e.data.size > 0) state.micChunks.push(e.data); };
+    rec.onstop = async () => {
+      clearInterval(state.micTimerHandle);
+      stream.getTracks().forEach(tr => tr.stop());
+      document.getElementById('micMeter').style.width = '0%';
+      btn.textContent = t('btnMicStart');
+      btn.classList.remove('btn-danger');
+      btn.classList.add('btn-primary');
+      const blob = new Blob(state.micChunks, { type: rec.mimeType || 'audio/webm' });
+      const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+      document.getElementById('micStatus').textContent = '正在转码 WAV…';
+      try {
+        const r = await fetch('/v1/studio/audio/upload?ext=' + ext, { method: 'POST', body: blob });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Upload failed');
+        state.micAudioId = d.audioId;
+        document.getElementById('micStatus').textContent = `录音已就绪 (${d.durationSecs.toFixed(2)}s)`;
+        const aud = document.getElementById('micAudioPreview');
+        aud.src = d.audioUrl;
+        aud.style.display = 'block';
+      } catch (err) {
+        document.getElementById('micStatus').textContent = '失败: ' + err.message;
+      }
+    };
+    rec.start(200);
+    btn.textContent = t('btnMicStop');
+    btn.classList.remove('btn-primary');
+    btn.classList.add('btn-danger');
+    document.getElementById('micStatus').textContent = '录音中…';
+    state.micTimerHandle = setInterval(() => {
+      document.getElementById('micTimer').textContent = fmtTime((Date.now() - t0) / 1000);
+    }, 250);
+    attachLevelMeter(stream, 'micMeter');
+  } catch (e) {
+    toast('无法访问麦克风: ' + e.message);
+  }
+}
+
+function attachLevelMeter(stream, meterElId) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 256;
+    src.connect(an);
+    const buf = new Uint8Array(an.frequencyBinCount);
+    const tick = () => {
+      if (!stream.active) { ctx.close().catch(() => {}); return; }
+      an.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+      const pct = Math.min(100, Math.sqrt(sum / buf.length) * 320);
+      const el = document.getElementById(meterElId);
+      if (el) el.style.width = pct.toFixed(0) + '%';
+      requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (_) {}
+}
+
+/* ---------- Avatars Library & Webcam ---------- */
+async function refreshAvatars() {
+  try {
+    const r = await fetch('/v1/studio/avatars');
+    state.avatars = await r.json();
+    document.getElementById('avatarsCount').textContent = state.avatars.length;
+    if (!state.selectedAvatarId || !state.avatars.some(a => a.id === state.selectedAvatarId)) {
+      state.selectedAvatarId = state.avatars[0] ? state.avatars[0].id : null;
+    }
+    renderAvatarPicker();
+    renderAvatarCards();
+  } catch (e) { console.error(e); }
+}
+
+function selectAvatar(id) {
+  state.selectedAvatarId = id;
+  localStorage.setItem('ls_avatar', id);
+  renderAvatarPicker();
+}
+
+function renderAvatarPicker() {
+  const box = document.getElementById('avatarPickerContainer');
+  if (!state.avatars.length) {
+    box.innerHTML = `<div class="hint" style="grid-column:1/-1;padding:10px 4px;">还没有数字人。点击右上角「+ 录制 / 上传」用摄像头录一段 10 秒视频，或导入已有 .avatar 目录。</div>`;
+    return;
+  }
+  box.innerHTML = state.avatars.map(a => `
+    <button class="avatar-chip ${a.id === state.selectedAvatarId ? 'selected' : ''}" onclick="selectAvatar('${a.id}')">
+      <img src="${a.thumbUrl}" alt="${escapeHtml(a.name)}" />
+      <div class="avatar-chip-name">${escapeHtml(a.name)}</div>
+      <div class="avatar-chip-meta">${a.durationSecs.toFixed(1)}s · ${a.hasLatents512 ? '256+512' : '256'}</div>
+    </button>
+  `).join('');
+}
+
+function renderAvatarCards() {
+  const box = document.getElementById('avatarCards');
+  if (!state.avatars.length) {
+    box.innerHTML = `<div class="hint" style="grid-column:1/-1;padding:24px 8px;text-align:center;">数字人库为空 — 在左侧录制一段 10–15 秒自然说话视频即可创建你的第一个数字人。</div>`;
+    return;
+  }
+  box.innerHTML = state.avatars.map(a => `
+    <div class="avatar-card">
+      <img src="${a.thumbUrl}" alt="${escapeHtml(a.name)}" />
+      <div class="avatar-card-body">
+        <div class="avatar-card-title">${escapeHtml(a.name)}</div>
+        <div class="avatar-card-meta">${a.width}×${a.height} · ${a.fps}fps · ${a.durationSecs.toFixed(1)}s (${a.frameCount}f)</div>
+        <div class="row" style="gap:6px;">
+          ${a.hasLatents256 ? '<span class="tag ok">MuseTalk 256</span>' : ''}
+          ${a.hasLatents512 ? '<span class="tag accent">LatentSync 512</span>' : ''}
+        </div>
+        <div class="row" style="margin-top:auto;padding-top:4px;">
+          <button class="btn btn-sm btn-primary grow" onclick="selectAvatar('${a.id}');switchTab('render')">${t('useAvatar')}</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteAvatar('${a.id}')">${t('deleteLabel')}</button>
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function deleteAvatar(id) {
+  if (!confirm(`确认删除数字人 ${id}？`)) return;
+  const r = await fetch('/v1/studio/avatars/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (r.ok) { toast('已删除数字人'); refreshAvatars(); }
+}
+
+async function openWebcam() {
+  try {
+    if (state.camStream) state.camStream.getTracks().forEach(t => t.stop());
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 25 } },
+      audio: true,
+    });
+    state.camStream = stream;
+    const live = document.getElementById('camLiveVideo');
+    live.srcObject = stream;
+    live.style.display = 'block';
+    document.getElementById('camReviewVideo').style.display = 'none';
+    document.getElementById('camPlaceholder').style.display = 'none';
+    document.getElementById('camGuide').style.display = 'grid';
+    document.getElementById('btnCamRec').disabled = false;
+    document.getElementById('btnCamRetake').style.display = 'none';
+    attachLevelMeter(stream, 'camAudioMeter');
+  } catch (e) {
+    toast('无法打开摄像头: ' + e.message);
+  }
+}
+
+async function startOrStopWebcamRec() {
+  const btn = document.getElementById('btnCamRec');
+  if (state.camRecorder && state.camRecorder.state === 'recording') {
+    state.camRecorder.stop();
+    return;
+  }
+  if (!state.camStream) { await openWebcam(); if (!state.camStream) return; }
+
+  // 3-second countdown
+  const cd = document.getElementById('camCountdown');
+  cd.classList.add('active');
+  btn.disabled = true;
+  for (let n = 3; n >= 1; n--) {
+    cd.textContent = String(n);
+    await new Promise(res => setTimeout(res, 700));
+  }
+  cd.classList.remove('active');
+  btn.disabled = false;
+
+  state.camChunks = [];
+  const candidates = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  const mime = candidates.find(m => MediaRecorder.isTypeSupported(m)) || '';
+  const rec = mime ? new MediaRecorder(state.camStream, { mimeType: mime, videoBitsPerSecond: 6000000 }) : new MediaRecorder(state.camStream);
+  state.camRecorder = rec;
+  const t0 = Date.now();
+
+  rec.ondataavailable = e => { if (e.data && e.data.size > 0) state.camChunks.push(e.data); };
+  rec.onstop = () => {
+    clearInterval(state.camRecTimerHandle);
+    document.getElementById('camRecBadge').style.display = 'none';
+    btn.textContent = t('btnCamRec');
+    btn.classList.remove('btn-danger');
+    btn.classList.add('btn-primary');
+
+    const blob = new Blob(state.camChunks, { type: rec.mimeType || 'video/webm' });
+    state.stagedVideoBlob = blob;
+    state.stagedVideoExt = (rec.mimeType || '').includes('mp4') ? 'mp4' : 'webm';
+    const rev = document.getElementById('camReviewVideo');
+    rev.src = URL.createObjectURL(blob);
+    rev.style.display = 'block';
+    document.getElementById('camLiveVideo').style.display = 'none';
+    document.getElementById('camGuide').style.display = 'none';
+    document.getElementById('btnCamRetake').style.display = 'inline-flex';
+    if (!document.getElementById('avatarNameInput').value.trim()) {
+      document.getElementById('avatarNameInput').value = 'My Avatar ' + new Date().toTimeString().slice(0, 5);
+    }
+    updateBuildBtn();
+    toast('录制完成！预览满意后点击「构建数字人快照」');
+  };
+
+  rec.start(250);
+  document.getElementById('camRecBadge').style.display = 'inline-flex';
+  btn.textContent = t('btnCamStop');
+  btn.classList.remove('btn-primary');
+  btn.classList.add('btn-danger');
+  state.camRecTimerHandle = setInterval(() => {
+    const elapsed = (Date.now() - t0) / 1000;
+    document.getElementById('camRecTimer').textContent = fmtTime(elapsed);
+    if (elapsed >= 20 && rec.state === 'recording') rec.stop();
+  }, 200);
+}
+
+function retakeWebcam() {
+  state.stagedVideoBlob = null;
+  document.getElementById('camReviewVideo').style.display = 'none';
+  document.getElementById('camLiveVideo').style.display = 'block';
+  document.getElementById('camGuide').style.display = 'grid';
+  document.getElementById('btnCamRetake').style.display = 'none';
+  updateBuildBtn();
+}
+
+function handleVideoFile(file) {
+  if (!file) return;
+  state.stagedVideoBlob = file;
+  state.stagedVideoExt = (file.name.split('.').pop() || 'mp4').toLowerCase();
+  document.getElementById('uploadedVideoName').textContent = `已选择：${file.name} (${fmtBytes(file.size)})`;
+  if (!document.getElementById('avatarNameInput').value.trim()) {
+    document.getElementById('avatarNameInput').value = file.name.replace(/\.[^.]+$/, '');
+  }
+  updateBuildBtn();
+}
+
+function updateBuildBtn() {
+  document.getElementById('btnBuildAvatar').disabled = !state.stagedVideoBlob || !!state.activePrepareJobId;
+}
+
+async function buildAvatar() {
+  if (!state.stagedVideoBlob) return;
+  const name = document.getElementById('avatarNameInput').value.trim() || 'my_avatar';
+  const deglare = document.getElementById('chkDeglare').checked;
+  const encode512 = document.getElementById('chkEncode512').checked;
+  const qs = new URLSearchParams({
+    name, ext: state.stagedVideoExt, deglare: String(deglare),
+    encode256: 'true', encode512: String(encode512),
+  });
+  const btn = document.getElementById('btnBuildAvatar');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/v1/studio/avatars/upload?' + qs.toString(), {
+      method: 'POST', body: state.stagedVideoBlob,
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Upload failed');
+    state.activePrepareJobId = d.job.id;
+    showJobBanner('prepare', d.job);
+    pollJob(d.job.id, 'prepare');
+    toast('视频已上传，正在后台构建数字人快照…');
+  } catch (e) {
+    toast('创建失败: ' + e.message);
+    btn.disabled = false;
+  }
+}
+
+async function importExistingAvatar() {
+  const sourceDir = document.getElementById('importAvatarPath').value.trim();
+  const name = document.getElementById('importAvatarName').value.trim() || undefined;
+  if (!sourceDir) { toast('请输入本机 .avatar 目录路径'); return; }
+  try {
+    const r = await fetch('/v1/studio/avatars/import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceDir, name }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Import failed');
+    toast('已导入数字人: ' + d.avatarId);
+    state.selectedAvatarId = d.avatarId;
+    await refreshAvatars();
+  } catch (e) {
+    toast('导入失败: ' + e.message);
+  }
+}
+
+/* ---------- Render & Jobs & History ---------- */
+async function startRender() {
+  if (!state.selectedAvatarId) { toast('请先选择或创建一个数字人'); switchTab('avatars'); return; }
+  if (state.activeRenderJobId) return;
+
+  const isLs = state.selectedEngine === 'latentsync';
+  const body = {
+    avatarId: state.selectedAvatarId,
+    engine: isLs ? 'latentsync' : 'musetalk',
+    gfpgan: state.selectedEngine === 'musetalk-gfpgan',
+    gfpganBlend: Number(document.getElementById('gfpganBlendInput').value) || 0.85,
+    preset: document.getElementById('presetSelect').value,
+    layout: document.getElementById('layoutSelect').value,
+    pipSize: Number(document.getElementById('pipSizeInput').value) || 320,
+    pipRadius: 36,
+    codec: document.getElementById('codecSelect').value,
+    steps: isLs ? (Number(document.getElementById('lsStepsInput').value) || 10) : undefined,
+    deepcacheInterval: isLs ? 3 : undefined,
+    seed: 1247,
+  };
+
+  if (state.audioSource === 'voxcpm') {
+    const vox = getVoxTtsPayload();
+    if (!vox.text) { toast('请输入台词文案'); return; }
+    body.voxcpm = vox;
+    if (state.ttsPreviewAudioId && state.ttsPreviewKey === JSON.stringify(vox)) {
+      body.audioId = state.ttsPreviewAudioId;
+    }
+  } else if (state.audioSource === 'upload') {
+    if (!state.uploadedAudioId) { toast('请先上传一段音频'); return; }
+    body.audioId = state.uploadedAudioId;
+  } else {
+    if (!state.micAudioId) { toast('请先用麦克风录一段音频'); return; }
+    body.audioId = state.micAudioId;
+  }
+
+  document.getElementById('btnGenerate').disabled = true;
+  try {
+    const r = await fetch('/v1/studio/render', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Render rejected');
+    state.activeRenderJobId = d.job.id;
+    showJobBanner('render', d.job);
+    pollJob(d.job.id, 'render');
+  } catch (e) {
+    toast('启动渲染失败: ' + e.message);
+    document.getElementById('btnGenerate').disabled = false;
+  }
+}
+
+function stageText(stage) {
+  if (stage === 'tts') return t('stageTts');
+  if (stage === 'rendering') return t('stageRender');
+  if (stage === 'transcoding') return t('stageTranscode');
+  if (stage === 'preparing') return t('stagePrepare');
+  return stage;
+}
+
+function showJobBanner(kind, job) {
+  const banner = document.getElementById(kind + 'JobBanner');
+  const title = document.getElementById(kind + 'JobTitle');
+  const stage = document.getElementById(kind + 'JobStage');
+  const elapsed = document.getElementById(kind + 'JobElapsed');
+  const spinner = document.getElementById(kind + 'JobSpinner');
+  banner.classList.add('active');
+  banner.classList.toggle('error', job.status === 'failed');
+  spinner.style.display = job.status === 'running' ? 'block' : 'none';
+  title.textContent = job.label;
+  stage.textContent = job.status === 'failed' ? (job.error || 'Failed') : stageText(job.stage);
+  elapsed.textContent = (job.elapsedMs / 1000).toFixed(1) + 's';
+}
+
+async function pollJob(jobId, kind) {
+  try {
+    const r = await fetch('/v1/studio/jobs/' + encodeURIComponent(jobId));
+    if (!r.ok) return;
+    const job = await r.json();
+    showJobBanner(kind, job);
+    if (job.status === 'running' || job.status === 'queued') {
+      setTimeout(() => pollJob(jobId, kind), 500);
+      return;
+    }
+    if (kind === 'render') {
+      state.activeRenderJobId = null;
+      document.getElementById('btnGenerate').disabled = false;
+      if (job.status === 'done') {
+        document.getElementById('renderJobBanner').classList.remove('active');
+        await refreshOutputs();
+        if (job.clip) playClip(job.clip);
+        refreshInfo();
+        toast(`渲染完成！${job.clip ? job.clip.fps.toFixed(1) + ' fps' : ''}`);
+      }
+    } else {
+      state.activePrepareJobId = null;
+      updateBuildBtn();
+      if (job.status === 'done') {
+        document.getElementById('prepareJobBanner').classList.remove('active');
+        state.stagedVideoBlob = null;
+        if (job.resultId) state.selectedAvatarId = job.resultId;
+        await refreshAvatars();
+        refreshInfo();
+        toast('数字人构建完成！已自动选中');
+      }
+    }
+  } catch (e) {
+    setTimeout(() => pollJob(jobId, kind), 1500);
+  }
+}
+
+async function refreshOutputs() {
+  try {
+    const r = await fetch('/v1/studio/outputs');
+    state.outputs = await r.json();
+    document.getElementById('clipsCount').textContent = state.outputs.length;
+    renderClipsList();
+    if (!state.selectedClipFilename && state.outputs.length > 0) {
+      playClip(state.outputs[0], false);
+    }
+  } catch (e) { console.error(e); }
+}
+
+function playClip(clip, autoplay = true) {
+  state.selectedClipFilename = clip.filename;
+  const v = document.getElementById('previewVideo');
+  document.getElementById('stageEmpty').style.display = 'none';
+  v.style.display = 'block';
+  v.src = clip.videoUrl;
+  if (autoplay) v.play().catch(() => {});
+  if (clip.hasAlpha) setStageBg('checker'); else setStageBg('dark');
+
+  document.getElementById('clipMetaArea').style.display = 'block';
+  document.getElementById('metaEngine').textContent = clip.engineLabel;
+  document.getElementById('metaRes').textContent = `${clip.width}×${clip.height} · ${clip.codecLabel}`;
+  document.getElementById('metaDur').textContent = `${clip.durationSecs.toFixed(2)}s`;
+  document.getElementById('metaFps').textContent = `${clip.fps.toFixed(1)} fps (${(clip.wallMs / 1000).toFixed(1)}s)`;
+  document.getElementById('metaSize').textContent = fmtBytes(clip.sizeBytes);
+  const dl = document.getElementById('btnDownloadClip');
+  dl.href = clip.videoUrl;
+  dl.download = clip.filename;
+
+  const q = document.getElementById('metaQuote');
+  if (clip.text) {
+    q.style.display = 'block';
+    q.textContent = (clip.voice ? `[${clip.voice}] ` : '') + clip.text;
+  } else {
+    q.style.display = 'none';
+  }
+  renderClipsList();
+}
+
+function renderClipsList() {
+  const box = document.getElementById('clipsList');
+  if (!state.outputs.length) {
+    box.innerHTML = `<div class="hint" style="padding:14px 4px;text-align:center;">还没有生成的视频片段。</div>`;
+    return;
+  }
+  box.innerHTML = state.outputs.map(c => `
+    <div class="clip-item ${c.filename === state.selectedClipFilename ? 'selected' : ''}" onclick='playClip(${JSON.stringify(c).replace(/'/g, "&#39;")})'>
+      <div style="min-width:0;flex:1;">
+        <div class="clip-title">${escapeHtml(c.title)}</div>
+        <div class="clip-sub">
+          <span>${escapeHtml(c.avatarName)}</span>
+          <span>${c.engineLabel}</span>
+          <span>${c.width}×${c.height}</span>
+          <span>${c.durationSecs.toFixed(1)}s</span>
+          <span>${c.fps.toFixed(1)} fps</span>
+        </div>
+      </div>
+      <div class="row" style="gap:6px;" onclick="event.stopPropagation()">
+        <a class="btn btn-sm" href="${c.videoUrl}" download="${c.filename}">↓</a>
+        <button class="btn btn-sm btn-danger" onclick="deleteClip('${c.filename}')">×</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function deleteClip(filename) {
+  if (!confirm(`确认删除 ${filename}？`)) return;
+  const r = await fetch('/v1/studio/outputs/' + encodeURIComponent(filename), { method: 'DELETE' });
+  if (r.ok) {
+    if (state.selectedClipFilename === filename) state.selectedClipFilename = null;
+    toast('已删除片段');
+    refreshOutputs();
+  }
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+// Drag & Drop polish + Cmd+Enter shortcut
+function setupDrop(id, onFile) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  ['dragenter', 'dragover'].forEach(ev => el.addEventListener(ev, e => { e.preventDefault(); el.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach(ev => el.addEventListener(ev, e => { e.preventDefault(); el.classList.remove('drag'); }));
+  el.addEventListener('drop', e => { if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); });
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && document.getElementById('panel-render').classList.contains('active')) {
+    e.preventDefault();
+    startRender();
+  }
+});
+
+(async function init() {
+  setLang(state.lang);
+  setupDrop('audioDropzone', handleAudioFile);
+  setupDrop('videoDropzone', handleVideoFile);
+  await refreshInfo();
+  await Promise.all([refreshAvatars(), refreshOutputs(), refreshVoxcpm()]);
+  setInterval(refreshInfo, 10000);
+})();
+</script>
+</body>
+</html>

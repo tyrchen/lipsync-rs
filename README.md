@@ -26,7 +26,7 @@ External Rust applications can embed the full dual-engine pipeline via a single 
 - `crates/video` (`lipsync-rs-video`): Umeyama 2D similarity alignment, temporal smoothing, jaw/LatentSync mask rasterization, `.avatar` snapshot builder/loader, GPU Metal compositor, and VideoToolbox media I/O.
 - `crates/engine` (`lipsync-rs-engine`): Unified `LipSyncEngine` facade sharing VAE + Whisper across both engines with lazy U-Net loading and idle memory unloading.
 - `apps/cli` (`lipsync`): Full-featured CLI (`doctor`, `model-info`, `inspect-weights`, `download`, `prepare`, `render`).
-- `apps/server` (`lipsync-rs-server`): Persistent local HTTP daemon (`axum`) with a dedicated MLX GPU Actor thread (`/v1/health`, `/v1/prepare`, `/v1/render`, `/v1/unload`) and automatic idle U-Net unloading.
+- `apps/server` (`lipsync-rs-server`): Persistent local HTTP daemon (`axum`) with embedded bilingual **Lipsync Studio** WebUI (`/`), interactive API docs (`/docs`), webcam avatar recorder & library, local `voxcpm-rs` TTS voice-clone bridge, async render jobs, HTTP Range video streaming, and a dedicated MLX GPU Actor thread with automatic idle U-Net unloading.
 
 ## Quick Start
 
@@ -94,11 +94,26 @@ lipsync render \
   --models-dir ./weights
 ```
 
-### 5. Run the Persistent GPU Daemon (`lipsync-rs-server`)
+### 5. Launch the Built-in Local Lipsync Studio & GPU Daemon (`lipsync-rs-server`)
+
+`lipsync-rs-server` embeds a zero-dependency bilingual **Lipsync Studio** WebUI (`http://127.0.0.1:8787/`) and interactive API reference (`/docs`):
+
+- **Avatars Library & Webcam Recorder**: Record a 10–15s speaking clip directly from your Mac webcam (with face-framing guide, 3s countdown, and `--deglare-glasses` toggle), upload `.mov`/`.mp4`, or import an existing `.avatar` directory.
+- **Native `voxcpm-rs` Voice-Clone Bridge**: Auto-discovers your local `voxcpm` daemon (`~/.voxcpm/daemon.json` or `http://127.0.0.1:8080`), lists your saved cloned voices, previews synthesized narration, and runs **Text → VoxCPM Cloned Voice → Lip-Sync Video** in one click (also supports uploading audio or browser mic recording).
+- **Preview Stage & Clip History**: Plays generated clips with HTTP Range scrubbing, a transparent checkerboard backdrop switcher for HEVC-Alpha circular PiP inspection, and one-click download.
 
 ```bash
-lipsync-rs-server --models-dir ./weights --bind 127.0.0.1:8787 --idle-timeout-secs 1800
+# Launch Lipsync Studio and open in your browser automatically
+lipsync-rs-server \
+  --models-dir ./weights \
+  --data-dir ~/.lipsync-rs \
+  --bind 127.0.0.1:8787 \
+  --open
+```
 
+Direct REST API calls remain available alongside the Studio UI:
+
+```bash
 # Health check
 curl http://127.0.0.1:8787/v1/health
 

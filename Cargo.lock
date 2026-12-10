@@ -1634,6 +1634,7 @@ dependencies = [
  "lipsync-rs-core",
  "lipsync-rs-engine",
  "lipsync-rs-runtime",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

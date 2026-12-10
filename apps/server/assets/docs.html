@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>lipsync-rs — HTTP API Reference</title>
+<style>
+  :root {
+    --bg: #faf9f5; --surface: #ffffff; --surface-2: #f4f1ea;
+    --border: #e6e1d6; --text: #1f1d1a; --muted: #6f6a61;
+    --accent: #c96442; --ok: #2d7a56; --ok-bg: #edf7f1;
+    --serif: "Iowan Old Style", "Songti SC", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14.5px; line-height: 1.6; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 24px 64px; }
+  header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
+  h1 { font-family: var(--serif); margin: 0; font-size: 24px; }
+  h2 { font-family: var(--serif); margin: 28px 0 12px; font-size: 18px; }
+  a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .ep { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; margin-bottom: 12px; }
+  .ep-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-family: var(--mono); font-size: 13.5px; }
+  .m { font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; }
+  .GET { background: var(--ok-bg); color: var(--ok); }
+  .POST { background: #fbf1ec; color: var(--accent); }
+  .DELETE { background: #fdf1f0; color: #b93b2f; }
+  pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; margin: 8px 0 0; }
+  p { margin: 4px 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>lipsync-rs HTTP API</h1>
+      <p>Local Apple Silicon Lip-Sync Daemon &amp; Studio API</p>
+    </div>
+    <a href="/">← Back to Lipsync Studio</a>
+  </header>
+
+  <h2>Core GPU Daemon</h2>
+  <div class="ep">
+    <div class="ep-head"><span class="m GET">GET</span><span>/v1/health</span></div>
+    <p>Returns Apple Silicon chip, Metal 4 NAX availability, loaded U-Nets, active/peak unified GPU memory, and uptime.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/prepare</span></div>
+    <p>Synchronously tracks 76-pt Core ML landmarks and pre-encodes 256px/512px latents into an <code>.avatar</code> directory.</p>
+    <pre>{ "sourceVideo": "/path/in.mov", "outputDir": "/path/out.avatar", "name": "tyr", "deglareGlasses": true }</pre>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/render</span></div>
+    <p>Synchronously renders a lip-synced video directly from an <code>.avatar</code> path and WAV path.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/unload</span></div>
+    <p>Unloads resident U-Net weights from GPU memory and returns remaining active memory bytes.</p>
+  </div>
+
+  <h2>Studio Avatars, VoxCPM Bridge &amp; Async Render</h2>
+  <div class="ep">
+    <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/info</span></div>
+    <p>Returns hardware health, discovered model capabilities (MuseTalk / MLX GFPGAN / LatentSync), data directory, and default VoxCPM URL.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/voxcpm/status?url=http://127.0.0.1:8080</span></div>
+    <p>Probes the local <code>voxcpm-rs</code> daemon and returns saved cloned voices and voice presets.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/studio/voxcpm/tts</span></div>
+    <p>Synthesizes 48 kHz WAV narration via local <code>voxcpm-rs</code> and stores it for preview or lip-sync rendering.</p>
+    <pre>{ "text": "你好，欢迎来到技术频道。", "voice": "tyr_studio_podcast", "speed": 1.0 }</pre>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/avatars</span></div>
+    <p>Lists all prepared <code>.avatar</code> snapshots in <code>--data-dir/avatars</code>.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/studio/avatars/upload?name=...&amp;deglare=true&amp;encode512=true&amp;ext=webm</span></div>
+    <p>Accepts raw video bytes (up to 512 MiB) from webcam or file upload, transcodes to 25 fps CFR, and spawns an async prepare job.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/studio/avatars/import</span></div>
+    <p>Copies an existing local <code>.avatar</code> directory into the Studio library and generates its thumbnail.</p>
+    <pre>{ "sourceDir": "/path/to/tian1_deglare.avatar", "name": "tian1" }</pre>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/studio/render</span></div>
+    <p>Spawns an async render job using either a staged <code>audioId</code> or inline <code>voxcpm</code> text-to-speech parameters.</p>
+    <pre>{
+  "avatarId": "tian1",
+  "voxcpm": { "text": "大家好，这是一段本地数字人测试。", "voice": "tyr_studio_podcast", "speed": 1.0 },
+  "engine": "musetalk",
+  "gfpgan": true,
+  "preset": "tech-talk",
+  "layout": "circle",
+  "pipSize": 320,
+  "codec": "hevc-alpha"
+}</pre>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/jobs/{id}</span></div>
+    <p>Polls live job status (<code>running</code> / <code>done</code> / <code>failed</code>), current stage (<code>tts</code>, <code>rendering</code>, <code>preparing</code>), elapsed ms, and resulting clip metadata.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/outputs</span> · <span class="m GET">GET</span><span>/v1/studio/outputs/{filename}</span> · <span class="m DELETE">DELETE</span><span>/v1/studio/outputs/{filename}</span></div>
+    <p>Lists, streams (with HTTP <code>Range</code> support), downloads, or deletes rendered Studio video clips.</p>
+  </div>
+</div>
+</body>
+</html>
