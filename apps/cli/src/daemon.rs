@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use lipsync_rs_studio::{DEFAULT_STUDIO_BIND, studio::now_unix_secs};
+use lipsync_rs_studio::{DEFAULT_STUDIO_BIND, bind_or_fallback, studio::now_unix_secs};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
@@ -121,6 +121,12 @@ pub async fn run_daemon_action(
                 return Ok(());
             }
 
+            let actual_bind = {
+                let (probe, actual) = bind_or_fallback(bind).await?;
+                drop(probe);
+                actual
+            };
+
             let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
             let exe = std::env::current_exe().context("failed to locate current lipsync binary")?;
             let log_file_path = log_path(data_dir);
@@ -138,7 +144,7 @@ pub async fn run_daemon_action(
                 "studio",
                 "--no-open",
                 "--bind",
-                &bind.to_string(),
+                &actual_bind.to_string(),
                 "--data-dir",
                 &data_dir.to_string_lossy(),
                 "--models-dir",
@@ -155,11 +161,11 @@ pub async fn run_daemon_action(
 
             let child = cmd.spawn().context("failed to spawn lipsync daemon")?;
             let pid = child.id().context("spawned daemon has no PID")?;
-            let url = format!("http://{bind}");
+            let url = format!("http://{actual_bind}");
 
             let state = DaemonStateFile {
                 pid,
-                bind: bind.to_string(),
+                bind: actual_bind.to_string(),
                 url: url.clone(),
                 models_dir: resolved_models,
                 data_dir: data_dir.to_path_buf(),

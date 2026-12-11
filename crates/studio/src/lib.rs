@@ -18,7 +18,7 @@ use lipsync_rs_core::VERSION;
 use lipsync_rs_engine::ModelPaths;
 use lipsync_rs_runtime::NaxPolicy;
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{info, warn};
 
 pub use crate::{
     actor::{GpuActorHandle, HealthResponse, PrepareRequest, RenderRequest, UnloadResponse},
@@ -59,13 +59,42 @@ pub fn default_data_dir() -> PathBuf {
         .join(".lipsync-rs")
 }
 
+/// Binds `requested`, automatically falling back to an OS-assigned ephemeral free port on the
+/// same IP address when `requested` is already in use.
+///
+/// # Errors
+///
+/// Returns an error if neither `requested` nor an ephemeral port can be bound.
+pub async fn bind_or_fallback(requested: SocketAddr) -> anyhow::Result<(TcpListener, SocketAddr)> {
+    match TcpListener::bind(requested).await {
+        Ok(listener) => {
+            let actual = listener.local_addr().unwrap_or(requested);
+            Ok((listener, actual))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            let ephemeral = SocketAddr::new(requested.ip(), 0);
+            let listener = TcpListener::bind(ephemeral).await.with_context(|| {
+                format!("failed to bind {requested} or an ephemeral fallback port")
+            })?;
+            let actual = listener.local_addr().unwrap_or(ephemeral);
+            warn!(
+                requested = %requested,
+                actual = %actual,
+                "port already in use; automatically switched to free port"
+            );
+            Ok((listener, actual))
+        }
+        Err(err) => Err(err).with_context(|| format!("failed to bind {requested}")),
+    }
+}
+
 /// Starts the dedicated MLX GPU Actor and serves the embedded Lipsync Studio WebUI & HTTP API
 /// until `Ctrl+C` (or SIGTERM).
 ///
 /// # Errors
 ///
 /// Returns an error if the GPU Actor fails to initialize, data directories cannot be created,
-/// or the TCP listener cannot bind to `cfg.bind`.
+/// or the TCP listener cannot bind to `cfg.bind` or a fallback port.
 pub async fn run_studio(cfg: StudioServerConfig) -> anyhow::Result<()> {
     let capabilities = ModelCapabilities::from_paths(&cfg.paths);
     let default_voxcpm_url = discover_voxcpm_url(cfg.voxcpm_url.as_deref()).await;
@@ -80,10 +109,7 @@ pub async fn run_studio(cfg: StudioServerConfig) -> anyhow::Result<()> {
     .await?;
     let app = build_router(state);
 
-    let listener = TcpListener::bind(cfg.bind)
-        .await
-        .with_context(|| format!("failed to bind {}", cfg.bind))?;
-    let local_addr = listener.local_addr().unwrap_or(cfg.bind);
+    let (listener, local_addr) = bind_or_fallback(cfg.bind).await?;
     let studio_url = format!("http://{local_addr}");
     info!(
         version = VERSION,
@@ -126,4 +152,24 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     info!("received shutdown signal");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_bind_or_fallback_picks_random_free_port_when_occupied() {
+        let occupied = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("should bind test port");
+        let busy_addr = occupied.local_addr().expect("should have local_addr");
+
+        let (_fallback_listener, actual) = bind_or_fallback(busy_addr)
+            .await
+            .expect("fallback bind should succeed");
+        assert_eq!(actual.ip(), busy_addr.ip());
+        assert_ne!(actual.port(), busy_addr.port());
+        assert_ne!(actual.port(), 0);
+    }
 }

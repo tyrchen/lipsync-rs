@@ -450,16 +450,17 @@ async function loadReleases() {
     }
     const latest = rels[0];
     document.getElementById('latestTagBadge').textContent = latest.tag_name;
-    const tar = (latest.assets || []).find(a => a.name.endsWith('.tar.gz'));
-    const sha = (latest.assets || []).find(a => a.name.endsWith('.sha256'));
+    const tar = (latest.assets || []).find(a => a.name.endsWith('aarch64-apple-darwin.tar.gz'));
+    const sha = (latest.assets || []).find(a => a.name.endsWith('aarch64-apple-darwin.tar.gz.sha256'));
     if (tar) document.getElementById('directDownloadBtn').href = tar.browser_download_url;
     if (sha) document.getElementById('shaDownloadBtn').href = sha.browser_download_url;
 
     listEl.innerHTML = rels.map(rel => {
-      const tAsset = (rel.assets || []).find(a => a.name.endsWith('.tar.gz'));
-      const sAsset = (rel.assets || []).find(a => a.name.endsWith('.sha256'));
+      const tUniv = (rel.assets || []).find(a => a.name.endsWith('aarch64-apple-darwin.tar.gz'));
+      const tM5 = (rel.assets || []).find(a => a.name.endsWith('m5-nax.tar.gz'));
+      const sUniv = (rel.assets || []).find(a => a.name.endsWith('aarch64-apple-darwin.tar.gz.sha256'));
       const date = (rel.published_at || '').slice(0, 10);
-      const sizeMb = tAsset ? (tAsset.size / 1048576).toFixed(1) + ' MB' : '';
+      const sizeMb = tUniv ? (tUniv.size / 1048576).toFixed(1) + ' MB' : '';
       return `
         <div class="release-card">
           <div>
@@ -467,8 +468,9 @@ async function loadReleases() {
             <div style="font-size:13px;color:var(--muted);margin-top:2px;">${rel.name || rel.tag_name}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${tAsset ? `<a class="btn btn-primary" href="${tAsset.browser_download_url}">Download .tar.gz</a>` : ''}
-            ${sAsset ? `<a class="btn" href="${sAsset.browser_download_url}">SHA-256</a>` : ''}
+            ${tUniv ? `<a class="btn btn-primary" href="${tUniv.browser_download_url}">macOS 14+ (.tar.gz)</a>` : ''}
+            ${tM5 ? `<a class="btn" href="${tM5.browser_download_url}">M5+ NAX (macOS 26.2+)</a>` : ''}
+            ${sUniv ? `<a class="btn" href="${sUniv.browser_download_url}">SHA-256</a>` : ''}
             <a class="btn" href="${rel.html_url}" target="_blank">Notes</a>
           </div>
         </div>`;

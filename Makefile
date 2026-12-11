@@ -63,36 +63,49 @@ check-agent-sync:
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
 RELEASE_TAG := v$(VERSION)
 RELEASE_PKG := lipsync-$(RELEASE_TAG)-aarch64-apple-darwin
+RELEASE_PKG_M5 := lipsync-$(RELEASE_TAG)-aarch64-apple-darwin-m5-nax
 SIGN_IDENTITY ?= Developer ID Application: Tian Chen (P5YL2MWHJ8)
 
 studio:
 	@cargo run --release --bin lipsync -- studio
 
-package-macos:
-	@cargo build --release --locked --bin lipsync
+define _package_variant
+	@echo "=== Building $(1) (MACOSX_DEPLOYMENT_TARGET=$(2)) ==="
+	@MACOSX_DEPLOYMENT_TARGET=$(2) cargo build --release --locked --bin lipsync
 	@BIN_PATH=$$(cargo metadata --format-version=1 --no-deps | python3 -c "import json,sys,os; print(os.path.join(json.load(sys.stdin)['target_directory'], 'release', 'lipsync'))"); \
+	ACTUAL_MINOS=$$(otool -l "$$BIN_PATH" | awk '/minos/{print $$2; exit}'); \
+	echo "Built binary minos=$$ACTUAL_MINOS (expected $(2))"; \
+	if [ "$$ACTUAL_MINOS" != "$(2)" ]; then \
+		echo "error: expected minos $(2), got $$ACTUAL_MINOS" >&2; exit 1; \
+	fi; \
 	METALLIB_PATH=$$(strings "$$BIN_PATH" | grep -oE '/[^"'\''[:space:]]+mlx\.metallib' | head -n 1); \
 	if [ -z "$$METALLIB_PATH" ] || [ ! -f "$$METALLIB_PATH" ]; then \
-		METALLIB_PATH=$$(find "$$(dirname "$$BIN_PATH")/build" -name "mlx.metallib" 2>/dev/null | head -n 1); \
+		echo "error: could not locate matching mlx.metallib for $$BIN_PATH" >&2; exit 1; \
 	fi; \
-	if [ -z "$$METALLIB_PATH" ] || [ ! -f "$$METALLIB_PATH" ]; then \
-		echo "error: could not locate mlx.metallib for $$BIN_PATH" >&2; exit 1; \
-	fi; \
-	rm -rf "dist/$(RELEASE_PKG)" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"; \
-	mkdir -p "dist/$(RELEASE_PKG)"; \
-	cp "$$BIN_PATH" "dist/$(RELEASE_PKG)/lipsync"; \
-	cp "$$METALLIB_PATH" "dist/$(RELEASE_PKG)/mlx.metallib"; \
-	cp LICENSE.md README.md "dist/$(RELEASE_PKG)/"; \
-	chmod +x "dist/$(RELEASE_PKG)/lipsync"; \
+	rm -rf "dist/$(1)" "dist/$(1).tar.gz" "dist/$(1).tar.gz.sha256"; \
+	mkdir -p "dist/$(1)"; \
+	cp "$$BIN_PATH" "dist/$(1)/lipsync"; \
+	cp "$$METALLIB_PATH" "dist/$(1)/mlx.metallib"; \
+	cp LICENSE.md README.md "dist/$(1)/"; \
+	chmod +x "dist/$(1)/lipsync"; \
 	if [ -n "$(SIGN_IDENTITY)" ]; then \
-		echo "Signing dist/$(RELEASE_PKG)/lipsync with: $(SIGN_IDENTITY)"; \
-		codesign --force --options runtime --timestamp --sign "$(SIGN_IDENTITY)" "dist/$(RELEASE_PKG)/lipsync"; \
-		codesign --verify --deep --strict --verbose=2 "dist/$(RELEASE_PKG)/lipsync"; \
+		echo "Signing dist/$(1)/lipsync with: $(SIGN_IDENTITY)"; \
+		codesign --force --options runtime --timestamp --sign "$(SIGN_IDENTITY)" "dist/$(1)/lipsync"; \
+		codesign --verify --deep --strict --verbose=2 "dist/$(1)/lipsync"; \
 	fi; \
-	(cd dist && COPYFILE_DISABLE=1 tar -czf "$(RELEASE_PKG).tar.gz" "$(RELEASE_PKG)" && shasum -a 256 "$(RELEASE_PKG).tar.gz" > "$(RELEASE_PKG).tar.gz.sha256"); \
-	ls -lh "dist/$(RELEASE_PKG)/lipsync" "dist/$(RELEASE_PKG)/mlx.metallib" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"
+	(cd dist && COPYFILE_DISABLE=1 tar -czf "$(1).tar.gz" "$(1)" && shasum -a 256 "$(1).tar.gz" > "$(1).tar.gz.sha256"); \
+	ls -lh "dist/$(1)/lipsync" "dist/$(1)/mlx.metallib" "dist/$(1).tar.gz" "dist/$(1).tar.gz.sha256"
+endef
 
-publish-release: package-macos
+package-macos:
+	$(call _package_variant,$(RELEASE_PKG),14.0)
+
+package-macos-m5-nax:
+	$(call _package_variant,$(RELEASE_PKG_M5),26.2)
+
+package-macos-all: package-macos package-macos-m5-nax
+
+publish-release: package-macos-all
 	@git diff --quiet || { echo "Working tree is dirty; commit changes before publishing a release." >&2; exit 1; }
 	@git rev-parse "$(RELEASE_TAG)" >/dev/null 2>&1 && { echo "Tag $(RELEASE_TAG) already exists; bump version first." >&2; exit 1; } || true
 	@git tag -a "$(RELEASE_TAG)" -m "Release $(RELEASE_TAG)"
@@ -100,6 +113,8 @@ publish-release: package-macos
 	@gh release create "$(RELEASE_TAG)" \
 		"dist/$(RELEASE_PKG).tar.gz" \
 		"dist/$(RELEASE_PKG).tar.gz.sha256" \
+		"dist/$(RELEASE_PKG_M5).tar.gz" \
+		"dist/$(RELEASE_PKG_M5).tar.gz.sha256" \
 		"docs/install.sh" \
 		--title "$(RELEASE_TAG)" \
 		--generate-notes
@@ -116,4 +131,4 @@ release:
 update-submodule:
 	@git submodule update --init --recursive --remote
 
-.PHONY: build check fmt lint test audit ci doc-backend check-agent-sync studio package-macos publish-release release update-submodule
+.PHONY: build check fmt lint test audit ci doc-backend check-agent-sync studio package-macos package-macos-m5-nax package-macos-all publish-release release update-submodule
