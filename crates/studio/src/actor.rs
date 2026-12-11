@@ -16,7 +16,7 @@ use lipsync_rs_engine::{LipSyncEngine, ModelPaths, PrepareAvatarOptions, RenderS
 use lipsync_rs_runtime::{MemorySnapshot, NaxPolicy};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// Health status reported by `GET /v1/health`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,7 +214,7 @@ impl GpuActorHandle {
                             }
                         }
                         Err(RecvTimeoutError::Disconnected) => {
-                            info!("GPU actor channel closed; exiting cleanly");
+                            debug!("GPU actor channel closed; exiting cleanly");
                             break;
                         }
                     }

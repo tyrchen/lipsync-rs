@@ -50,6 +50,9 @@ struct Cli {
     /// Local data root for avatars, models, and clips (defaults to `~/.lipsync-rs`).
     #[arg(long, global = true, env = "LIPSYNC_DATA_DIR")]
     data_dir: Option<PathBuf>,
+    /// Increase log verbosity (`-v` for info, `-vv` for debug; `RUST_LOG` overrides).
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
+    verbose: u8,
     /// Subcommand to execute (defaults to `studio` when omitted).
     #[command(subcommand)]
     command: Option<Command>,
@@ -493,10 +496,20 @@ async fn resolve_avatar_path(raw: &Path, data_dir: &Path) -> Result<PathBuf> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-
     let cli = Cli::parse();
+    let default_directive = match cli.verbose {
+        0 => "warn,lipsync=info,lipsync_rs_studio=info",
+        1 => "info",
+        _ => "debug",
+    };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_directive));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(io::stderr)
+        .init();
+
     let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
 
     let command = cli.command.unwrap_or(Command::Studio {

@@ -11,7 +11,7 @@ use std::{collections::HashMap, path::Path};
 use half::f16;
 use mlx_rs::{Array, Dtype};
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::debug;
 
 use crate::error::{LoaderError, Result};
 
@@ -174,7 +174,7 @@ pub fn load_mlx_safetensors_fp16(
         cast_to_fp16_count,
         l0_prealigned_count,
     };
-    info!(
+    debug!(
         path = %path.display(),
         tensors = stats.tensor_count,
         cast_to_fp16 = stats.cast_to_fp16_count,

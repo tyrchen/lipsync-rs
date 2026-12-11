@@ -15,7 +15,7 @@ pub use hardware::{AppleGpuGen, HostHardware};
 pub use memory::{MemorySnapshot, clear_and_reset_peak, configure_memory_limits};
 pub use nax::{NAX_GEMM_SYMBOL, NaxAuditReport, NaxPolicy, NaxStatus, audit_nax};
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 /// Startup summary returned by [`RuntimeSession::initialize`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +80,7 @@ impl RuntimeSession {
         )?;
 
         let memory = MemorySnapshot::capture()?;
-        info!(
+        debug!(
             chip = %hardware.chip_brand,
             nax_status = ?nax.status,
             mlx_nax_available,

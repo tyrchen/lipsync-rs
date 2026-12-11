@@ -27,7 +27,7 @@ use mlx_rs::{
     ops::{concatenate, indexing::IndexOp},
 };
 use safetensors::{Dtype as StDtype, serialize, tensor::TensorView};
-use tracing::info;
+use tracing::debug;
 
 use crate::{
     error::{Result, VideoError},
@@ -107,7 +107,7 @@ pub fn prepare_avatar(
         source,
     })?;
 
-    info!(
+    debug!(
         video = %source_video.display(),
         fps = opts.target_fps,
         "decoding source video for avatar preparation"
@@ -159,7 +159,7 @@ pub fn prepare_avatar(
         .enumerate()
         .min_by(|(_, a), (_, b)| a.lip_openness.total_cmp(&b.lip_openness))
         .map_or(0, |(i, _)| i as u32);
-    info!(
+    debug!(
         frames = n_frames,
         neutral_frame_idx, "Core ML face tracking complete"
     );
@@ -173,7 +173,7 @@ pub fn prepare_avatar(
     let smooth_bboxes = smooth_bbox_sequence(&raw_bboxes);
 
     if opts.deglare_glasses {
-        info!(frames = n_frames, "removing blue-light eyeglasses glare");
+        debug!(frames = n_frames, "removing blue-light eyeglasses glare");
         for (frame, kps5) in frames.iter_mut().zip(smooth_kps5.iter()) {
             remove_glasses_blue_glare_rgb24(frame, w, h, kps5);
         }
@@ -293,7 +293,7 @@ pub fn prepare_avatar(
 
     // 6. Streaming VAE pre-encode for MuseTalk 256 (8-ch [masked, ref]).
     if opts.encode_256 {
-        info!("pre-encoding 256x256 MuseTalk 1.5 VAE latents");
+        debug!("pre-encoding 256x256 MuseTalk 1.5 VAE latents");
         let faces_arr = Array::from_slice(&crops_256_rgb_01_f16, &[n_frames as i32, 256, 256, 3]);
         let upper = faces_arr.index((.., ..128, .., ..));
         let lower_zero =
@@ -323,7 +323,7 @@ pub fn prepare_avatar(
 
     // 7. Streaming VAE pre-encode for LatentSync 512 (ref, masked, mask_latents, neutral_ref).
     if opts.encode_512 {
-        info!("pre-encoding 512x512 LatentSync 1.6 VAE latents");
+        debug!("pre-encoding 512x512 LatentSync 1.6 VAE latents");
         let faces_arr = Array::from_slice(&crops_512_rgb_01_f16, &[n_frames as i32, 512, 512, 3]);
         let two = Array::from_f32(2.0).as_dtype(Dtype::Float16)?;
         let one = Array::from_f32(1.0).as_dtype(Dtype::Float16)?;
@@ -433,7 +433,7 @@ pub fn prepare_avatar(
         source,
     })?;
 
-    info!(dir = %output_dir.display(), "avatar snapshot saved");
+    debug!(dir = %output_dir.display(), "avatar snapshot saved");
     Ok(manifest)
 }
 

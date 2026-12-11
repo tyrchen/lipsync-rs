@@ -36,7 +36,7 @@ use mlx_rs::{
     transforms::eval as mlx_eval_batch,
 };
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::debug;
 
 use crate::error::{EngineError, Result};
 
@@ -210,7 +210,7 @@ impl LipSyncEngine {
         self.gfpgan_mlx = None;
         self.gfpgan = None;
         let _ = mlx_rs::memory::clear_cache();
-        info!("unloaded U-Net/enhancer weights and cleared MLX cache");
+        debug!("unloaded U-Net/enhancer weights and cleared MLX cache");
     }
 
     /// Runs offline Core ML face tracking and streaming VAE pre-encoding on `source_video`,
@@ -296,7 +296,7 @@ impl LipSyncEngine {
         };
         let peak_memory_bytes = MemorySnapshot::capture().map(|m| m.peak_bytes).unwrap_or(0);
 
-        info!(
+        debug!(
             engine = ?config.engine,
             frames = frames_rendered,
             wall_ms,
@@ -361,7 +361,7 @@ impl LipSyncEngine {
             return Ok(());
         }
         if let Some(mlx_path) = self.paths.gfpgan_mlx.as_ref() {
-            info!(path = %mlx_path.display(), "loading native MLX BF16 GFPGAN 512px face enhancer");
+            debug!(path = %mlx_path.display(), "loading native MLX BF16 GFPGAN 512px face enhancer");
             self.gfpgan_mlx = Some(GfpganMlxEnhancer::from_safetensors(mlx_path)?);
             return Ok(());
         }
@@ -373,7 +373,7 @@ impl LipSyncEngine {
                     engine: "GFPGAN (MLX or Core ML)",
                     expected: PathBuf::from("gfpgan-mlx/gfpgan_v1.4_mlx.safetensors"),
                 })?;
-        info!(path = %path.display(), "loading Core ML GFPGAN 512px face enhancer");
+        debug!(path = %path.display(), "loading Core ML GFPGAN 512px face enhancer");
         self.gfpgan = Some(GfpganCoreMlEnhancer::load(path)?);
         Ok(())
     }
@@ -544,7 +544,7 @@ impl LipSyncEngine {
             compose_ms += t_cmp.elapsed().as_millis() as u64;
             start = end;
         }
-        info!(
+        debug!(
             frames = total_frames,
             audio_ms, infer_ms, gfpgan_ms, compose_ms, "musetalk stage breakdown"
         );

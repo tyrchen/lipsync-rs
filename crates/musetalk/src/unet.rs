@@ -21,7 +21,7 @@ use mlx_rs::{
         split_equal,
     },
 };
-use tracing::info;
+use tracing::debug;
 
 use crate::error::{MuseTalkError, Result};
 
@@ -613,7 +613,7 @@ impl MuseTalkUnet2d {
         let temb_t0_silu = silu(&time_embedding.forward(&t0)?)?;
         temb_t0_silu.eval()?;
 
-        info!(
+        debug!(
             tensors = load_stats.tensor_count,
             l0_padded = load_stats.l0_prealigned_count,
             "loaded MuseTalk 1.5 2D U-Net"

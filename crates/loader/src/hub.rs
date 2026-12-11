@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use hf_hub::HFClientSync;
 use lipsync_rs_core::EngineKind;
-use tracing::info;
+use tracing::debug;
 
 use crate::{
     error::{LoaderError, Result},
@@ -33,7 +33,7 @@ pub fn resolve_repo_files(engine: EngineKind) -> Result<BTreeMap<String, PathBuf
             message: "expected `owner/repo` Hugging Face repository ID".to_owned(),
         })?;
 
-    info!(
+    debug!(
         repo = spec.repo_id,
         license = spec.license.spdx_id(),
         required_count = spec.required_files.len(),

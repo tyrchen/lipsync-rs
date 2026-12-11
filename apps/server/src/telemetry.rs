@@ -4,7 +4,7 @@ use anyhow::{Error, Result};
 use tracing_subscriber::{EnvFilter, fmt};
 
 /// Filter used when `RUST_LOG` is not set.
-const DEFAULT_FILTER: &str = "info";
+const DEFAULT_FILTER: &str = "warn,lipsync_rs_studio=info";
 
 /// Installs the global tracing subscriber. `RUST_LOG` overrides [`DEFAULT_FILTER`].
 ///
@@ -16,6 +16,8 @@ pub(crate) fn init() -> Result<()> {
         EnvFilter::try_from_default_env().or_else(|_| EnvFilter::try_new(DEFAULT_FILTER))?;
     fmt()
         .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
         .try_init()
         .map_err(Error::from_boxed)
 }

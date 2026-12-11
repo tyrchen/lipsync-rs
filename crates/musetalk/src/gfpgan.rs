@@ -17,7 +17,7 @@ use mlx_rs::{
         broadcast_to, clip, concatenate, conv2d, indexing::IndexOp, maximum, rsqrt, split_equal,
     },
 };
-use tracing::info;
+use tracing::debug;
 
 use crate::error::{MuseTalkError, Result};
 
@@ -420,7 +420,7 @@ impl GfpganMlxEnhancer {
             )?);
         }
 
-        info!(
+        debug!(
             tensors = tensor_count,
             path = %path.display(),
             "loaded native MLX BF16 GFPGANv1.4 512px face enhancer"

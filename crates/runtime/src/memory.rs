@@ -1,7 +1,7 @@
 //! Unified GPU memory inspection and wired/cache pool guardrails.
 
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::debug;
 
 use crate::error::Result;
 
@@ -47,7 +47,7 @@ pub fn configure_memory_limits(
 ) -> Result<()> {
     if let Some(wired) = wired_limit_bytes {
         let prev = mlx_rs::memory::set_wired_limit(wired)?;
-        info!(
+        debug!(
             previous_wired_mb = prev / (1024 * 1024),
             wired_mb = wired / (1024 * 1024),
             "configured MLX wired GPU memory limit"
@@ -55,7 +55,7 @@ pub fn configure_memory_limits(
     }
     if let Some(cache) = cache_limit_bytes {
         let prev = mlx_rs::memory::set_cache_limit(cache)?;
-        info!(
+        debug!(
             previous_cache_mb = prev / (1024 * 1024),
             cache_mb = cache / (1024 * 1024),
             "configured MLX cache pool limit"

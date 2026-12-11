@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path};
 
 use lipsync_rs_loader::load_mlx_safetensors_fp16;
 use mlx_rs::{Array, Dtype, fast, nn, ops, ops::indexing::IndexOp};
-use tracing::info;
+use tracing::debug;
 
 use crate::{
     error::{AudioError, Result},
@@ -168,7 +168,7 @@ impl WhisperEncoder {
             layers.push(EncoderLayer::from_map(&map, i)?);
         }
 
-        info!(
+        debug!(
             tensors = stats.tensor_count,
             "loaded shared Whisper-tiny audio encoder (FP16)"
         );

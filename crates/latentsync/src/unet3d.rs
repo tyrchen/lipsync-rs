@@ -21,7 +21,7 @@ use mlx_rs::{
         indexing::{IndexOp, NewAxis},
     },
 };
-use tracing::info;
+use tracing::debug;
 
 use crate::error::{LatentSyncError, Result};
 
@@ -744,7 +744,7 @@ impl LatentSyncUnet3d {
             .map(|i| (-log_max * (i as f64) / (half as f64)).exp() as f32)
             .collect();
 
-        info!(
+        debug!(
             tensors = load_stats.tensor_count,
             cast_f16 = load_stats.cast_to_fp16_count,
             l0_padded = load_stats.l0_prealigned_count,

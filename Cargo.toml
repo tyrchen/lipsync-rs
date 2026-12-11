@@ -4,7 +4,7 @@ exclude = ["vendors"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Tyr Chen <tyr.chen@gmail.com>"]
 edition = "2024"
 rust-version = "1.100"
@@ -40,18 +40,18 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 
 # workspace crates
-lipsync-rs-audio = { version = "0.1.0", path = "crates/audio" }
-lipsync-rs-core = { version = "0.1.0", path = "crates/core" }
-lipsync-rs-coreml-face = { version = "0.1.0", path = "crates/coreml-face" }
-lipsync-rs-engine = { version = "0.1.0", path = "crates/engine" }
-lipsync-rs-kernels = { version = "0.1.0", path = "crates/kernels" }
-lipsync-rs-latentsync = { version = "0.1.0", path = "crates/latentsync" }
-lipsync-rs-loader = { version = "0.1.0", path = "crates/loader" }
-lipsync-rs-musetalk = { version = "0.1.0", path = "crates/musetalk" }
-lipsync-rs-runtime = { version = "0.1.0", path = "crates/runtime" }
-lipsync-rs-studio = { version = "0.1.0", path = "crates/studio" }
-lipsync-rs-vae = { version = "0.1.0", path = "crates/vae" }
-lipsync-rs-video = { version = "0.1.0", path = "crates/video" }
+lipsync-rs-audio = { version = "0.1.1", path = "crates/audio" }
+lipsync-rs-core = { version = "0.1.1", path = "crates/core" }
+lipsync-rs-coreml-face = { version = "0.1.1", path = "crates/coreml-face" }
+lipsync-rs-engine = { version = "0.1.1", path = "crates/engine" }
+lipsync-rs-kernels = { version = "0.1.1", path = "crates/kernels" }
+lipsync-rs-latentsync = { version = "0.1.1", path = "crates/latentsync" }
+lipsync-rs-loader = { version = "0.1.1", path = "crates/loader" }
+lipsync-rs-musetalk = { version = "0.1.1", path = "crates/musetalk" }
+lipsync-rs-runtime = { version = "0.1.1", path = "crates/runtime" }
+lipsync-rs-studio = { version = "0.1.1", path = "crates/studio" }
+lipsync-rs-vae = { version = "0.1.1", path = "crates/vae" }
+lipsync-rs-video = { version = "0.1.1", path = "crates/video" }
 
 [profile.release]
 opt-level = 3
