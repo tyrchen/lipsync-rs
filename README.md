@@ -37,7 +37,7 @@ Download the Apple Developer ID signed macOS Apple Silicon binary (includes matc
 # Requires ffmpeg (`brew install ffmpeg`)
 curl -fsSL https://tyrchen.github.io/lipsync-rs/install.sh | sh
 
-# Launch Lipsync Studio (auto-downloads MuseTalk 1.5 FP16 on first run & opens browser!)
+# Launch Lipsync Studio (auto-downloads MuseTalk 1.5 FP16 + MLX GFPGAN v1.4 on first run & opens browser!)
 lipsync
 ```
 
@@ -94,4 +94,4 @@ make test
 
 ## License
 
-Code is licensed under the MIT License. Downloaded model weights retain their respective upstream licenses (MuseTalk 1.5: MIT; LatentSync 1.6: OpenRAIL++).
+Code is licensed under the MIT License. Downloaded model weights retain their respective upstream licenses (MuseTalk 1.5: MIT; GFPGAN v1.4: Apache-2.0; LatentSync 1.6: OpenRAIL++).

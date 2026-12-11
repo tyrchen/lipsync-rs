@@ -214,6 +214,7 @@
   /* Engine Cards */
   .engine-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
   .engine-opt {
+    position: relative; overflow: hidden;
     border: 1.5px solid var(--border); background: var(--bg);
     border-radius: 11px; padding: 10px 12px; cursor: pointer;
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -221,6 +222,13 @@
   }
   .engine-opt:hover { border-color: var(--border-hi); }
   .engine-opt.selected { border-color: var(--accent); background: var(--accent-bg); }
+  .engine-opt.needs-download { border-style: dashed; opacity: 0.85; }
+  .engine-opt.needs-download:hover { opacity: 1; border-color: var(--accent); background: var(--accent-bg); }
+  .engine-opt.downloading { border-color: var(--accent); background: var(--accent-bg); cursor: progress; }
+  .engine-opt.downloading::after {
+    content: ""; position: absolute; left: 0; bottom: 0; height: 3px;
+    width: var(--dl-pct, 0%); background: var(--accent); transition: width 0.25s ease;
+  }
   .engine-opt.disabled { opacity: 0.45; cursor: not-allowed; }
   .engine-opt-title { font-weight: 700; font-size: 13.5px; }
   .engine-opt-desc { font-size: 12px; color: var(--muted); }
@@ -524,21 +532,21 @@
                 <div class="engine-opt-title">MuseTalk 1.5 + MLX GFPGAN 512px</div>
                 <div class="engine-opt-desc" data-i18n="engGfpganDesc">推荐 · 嘴唇与牙齿高清修复，~10 fps</div>
               </div>
-              <span class="tag accent">HD PiP</span>
+              <span class="tag accent" data-eng-tag="musetalk-gfpgan">HD PiP</span>
             </button>
             <button class="engine-opt" data-eng="musetalk" onclick="selectEngine('musetalk')">
               <div>
                 <div class="engine-opt-title">MuseTalk 1.5 极速版</div>
                 <div class="engine-opt-desc" data-i18n="engMtDesc">超快批量渲染 · ~18.8 fps，适合小尺寸画中画</div>
               </div>
-              <span class="tag ok">Fast</span>
+              <span class="tag ok" data-eng-tag="musetalk">Fast</span>
             </button>
             <button class="engine-opt" data-eng="latentsync" onclick="selectEngine('latentsync')">
               <div>
                 <div class="engine-opt-title">LatentSync 1.6（512px 3D 扩散）</div>
                 <div class="engine-opt-desc" data-i18n="engLsDesc">10 步 DeepCache · 全屏/特写高写实，~1.2 fps</div>
               </div>
-              <span class="tag">Cinema</span>
+              <span class="tag" data-eng-tag="latentsync">Cinema</span>
             </button>
           </div>
 
@@ -801,6 +809,10 @@ const I18N = {
     stageRender: '正在 Apple Silicon GPU 上渲染口型与编码视频…',
     stageTranscode: '正在转码视频为标准 25fps…',
     stagePrepare: '正在运行 Core ML 人脸追踪与 VAE 潜空间预编码…',
+    dlClickPrefix: '点击下载',
+    dlRunningPrefix: '下载中',
+    dlReadyToast: '权重下载完成，已热加载可用！',
+    dlFailedToast: '权重下载失败：',
   },
   en: {
     tabRender: 'Render Studio', tabAvatars: 'Avatars', btnUnload: 'Unload GPU',
@@ -836,6 +848,10 @@ const I18N = {
     stageRender: 'Rendering lip-sync on Apple Silicon GPU & VideoToolbox…',
     stageTranscode: 'Normalizing source video to 25 fps…',
     stagePrepare: 'Running Core ML 76-pt face tracking & VAE pre-encoding…',
+    dlClickPrefix: 'Download',
+    dlRunningPrefix: 'Downloading',
+    dlReadyToast: 'Weights downloaded and hot-loaded!',
+    dlFailedToast: 'Weight download failed: ',
   }
 };
 
@@ -869,6 +885,8 @@ const state = {
   micTimerHandle: null,
   activeRenderJobId: null,
   activePrepareJobId: null,
+  activeDownloads: {},
+  modelCatalog: {},
   selectedClipFilename: null,
 };
 
@@ -885,6 +903,7 @@ function setLang(lang) {
   renderAvatarPicker();
   renderAvatarCards();
   renderClipsList();
+  updateEngineButtons();
 }
 
 function toast(msg) {
@@ -918,9 +937,142 @@ function switchAvatarMode(mode) {
   updateBuildBtn();
 }
 
+function engineMissingModel(eng) {
+  const caps = (state.info && state.info.capabilities) || {};
+  const hasGfpgan = Boolean(caps.gfpganMlx || caps.gfpganCoreml);
+  if (eng === 'musetalk-gfpgan') {
+    if (!caps.musetalk) return 'musetalk';
+    if (!hasGfpgan) return 'gfpgan';
+    return null;
+  }
+  if (eng === 'musetalk') return caps.musetalk ? null : 'musetalk';
+  if (eng === 'latentsync') return caps.latentsync ? null : 'latentsync';
+  return null;
+}
+
+function updateEngineButtons() {
+  const defaults = {
+    'musetalk-gfpgan': { text: 'HD PiP', cls: 'tag accent' },
+    'musetalk': { text: 'Fast', cls: 'tag ok' },
+    'latentsync': { text: 'Cinema', cls: 'tag' },
+  };
+  ['musetalk-gfpgan', 'musetalk', 'latentsync'].forEach(eng => {
+    const btn = document.querySelector(`[data-eng="${eng}"]`);
+    const tag = document.querySelector(`[data-eng-tag="${eng}"]`);
+    if (!btn || !tag) return;
+    const missing = engineMissingModel(eng);
+    const activeDl = missing ? state.activeDownloads[missing] : null;
+
+    btn.classList.remove('disabled', 'needs-download', 'downloading');
+    btn.style.removeProperty('--dl-pct');
+
+    if (!missing) {
+      tag.className = defaults[eng].cls;
+      tag.textContent = defaults[eng].text;
+      return;
+    }
+
+    if (activeDl) {
+      btn.classList.add('downloading');
+      const total = activeDl.totalBytes || 0;
+      const done = activeDl.bytesCompleted || 0;
+      const pct = total > 0 ? Math.min(99, Math.round((done * 100) / total)) : 0;
+      btn.style.setProperty('--dl-pct', pct + '%');
+      tag.className = 'tag accent';
+      tag.textContent = total > 0
+        ? `${t('dlRunningPrefix')} ${pct}% (${fmtBytes(done)}/${fmtBytes(total)})`
+        : `${t('dlRunningPrefix')}…`;
+    } else {
+      btn.classList.add('needs-download');
+      const meta = state.modelCatalog[missing];
+      const sizeStr = meta && meta.approxSizeBytes ? ` · ${fmtBytes(meta.approxSizeBytes)}` : '';
+      tag.className = 'tag warn';
+      tag.textContent = `${t('dlClickPrefix')}${sizeStr}`;
+    }
+  });
+}
+
+async function startModelDownload(model, targetEngine) {
+  if (state.activeDownloads[model]) {
+    toast(state.lang === 'zh' ? '该模型正在后台下载中…' : 'Model download already in progress…');
+    return;
+  }
+  const meta = state.modelCatalog[model];
+  const sizeStr = meta ? fmtBytes(meta.approxSizeBytes) : '';
+  const promptMsg = state.lang === 'zh'
+    ? `从 Hugging Face (${meta ? meta.repoId : model}) 下载该引擎权重（约 ${sizeStr}）？\n\n协议：${meta ? meta.license : ''}\n${meta ? meta.licenseNotice : ''}\n\n下载完成后将自动热加载，无需重启 Studio。`
+    : `Download weights from Hugging Face (${meta ? meta.repoId : model}, ~${sizeStr})?\n\nLicense: ${meta ? meta.license : ''}\n${meta ? meta.licenseNotice : ''}\n\nWeights hot-load automatically when finished.`;
+  if (!confirm(promptMsg)) return;
+
+  try {
+    const r = await fetch('/v1/studio/models/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    if (d.alreadyInstalled) {
+      await refreshInfo();
+      selectEngine(targetEngine);
+      return;
+    }
+    state.activeDownloads[model] = {
+      jobId: d.jobId,
+      bytesCompleted: 0,
+      totalBytes: meta ? meta.approxSizeBytes : 0,
+      targetEngine,
+    };
+    updateEngineButtons();
+    pollModelDownload(model, d.jobId, targetEngine);
+  } catch (e) {
+    toast(t('dlFailedToast') + e.message);
+  }
+}
+
+async function pollModelDownload(model, jobId, targetEngine) {
+  if (!jobId) return;
+  try {
+    const r = await fetch('/v1/studio/jobs/' + encodeURIComponent(jobId));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const job = await r.json();
+    if (job.status === 'running' || job.status === 'queued') {
+      const existing = state.activeDownloads[model] || {};
+      state.activeDownloads[model] = {
+        ...existing,
+        jobId,
+        bytesCompleted: job.bytesCompleted || 0,
+        totalBytes: job.totalBytes || existing.totalBytes || 0,
+        targetEngine: targetEngine || existing.targetEngine,
+      };
+      updateEngineButtons();
+      setTimeout(() => pollModelDownload(model, jobId, targetEngine), 800);
+      return;
+    }
+    delete state.activeDownloads[model];
+    if (job.status === 'done') {
+      toast(t('dlReadyToast'));
+      await refreshInfo();
+      if (targetEngine && !engineMissingModel(targetEngine)) {
+        selectEngine(targetEngine);
+      }
+    } else {
+      updateEngineButtons();
+      toast(t('dlFailedToast') + (job.error || 'unknown error'));
+    }
+  } catch (e) {
+    delete state.activeDownloads[model];
+    updateEngineButtons();
+    toast(t('dlFailedToast') + e.message);
+  }
+}
+
 function selectEngine(eng) {
-  const btn = document.querySelector(`[data-eng="${eng}"]`);
-  if (btn && btn.classList.contains('disabled')) return;
+  const missing = engineMissingModel(eng);
+  if (missing) {
+    startModelDownload(missing, eng);
+    return;
+  }
   state.selectedEngine = eng;
   document.querySelectorAll('[data-eng]').forEach(b => b.classList.toggle('selected', b.dataset.eng === eng));
   if (eng === 'latentsync') {
@@ -976,12 +1128,31 @@ async function refreshInfo() {
     const mem = `${fmtBytes(info.activeMemoryBytes)} / ${fmtBytes(info.peakMemoryBytes)}`;
     document.getElementById('gpuStatusText').textContent = `${info.chip} · ${nax} · GPU ${mem}`;
 
+    const catalog = {};
+    (info.modelCatalog || []).forEach(item => { catalog[item.model] = item; });
+    state.modelCatalog = catalog;
+
+    // Re-attach polling if a download is already running on the backend (e.g. after page reload).
+    (info.downloadingModels || []).forEach(dl => {
+      const alreadyTracked = Boolean(state.activeDownloads[dl.model]);
+      const targetEngine = dl.model === 'gfpgan' ? 'musetalk-gfpgan' : dl.model;
+      state.activeDownloads[dl.model] = {
+        ...(state.activeDownloads[dl.model] || {}),
+        jobId: dl.jobId,
+        bytesCompleted: dl.bytesCompleted || 0,
+        totalBytes: dl.totalBytes || 0,
+        targetEngine,
+      };
+      if (!alreadyTracked) pollModelDownload(dl.model, dl.jobId, targetEngine);
+    });
+
     const caps = info.capabilities || {};
     const hasGfpgan = caps.gfpganMlx || caps.gfpganCoreml;
-    document.querySelector('[data-eng="musetalk-gfpgan"]').classList.toggle('disabled', !caps.musetalk || !hasGfpgan);
-    document.querySelector('[data-eng="musetalk"]').classList.toggle('disabled', !caps.musetalk);
-    document.querySelector('[data-eng="latentsync"]').classList.toggle('disabled', !caps.latentsync);
-    if (!hasGfpgan && state.selectedEngine === 'musetalk-gfpgan') selectEngine('musetalk');
+    if (!hasGfpgan && caps.musetalk && state.selectedEngine === 'musetalk-gfpgan') {
+      state.selectedEngine = 'musetalk';
+      document.querySelectorAll('[data-eng]').forEach(b => b.classList.toggle('selected', b.dataset.eng === 'musetalk'));
+    }
+    updateEngineButtons();
   } catch (e) {
     document.getElementById('gpuDot').className = 'dot err';
     document.getElementById('gpuStatusText').textContent = 'Server offline: ' + e.message;

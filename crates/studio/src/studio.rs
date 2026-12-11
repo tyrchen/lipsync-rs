@@ -2,6 +2,7 @@
 
 use std::{
     cmp::Reverse,
+    collections::HashMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
@@ -16,6 +17,7 @@ use lipsync_rs_core::{
     SamplerKind, VideoCodec,
 };
 use lipsync_rs_engine::ModelPaths;
+use lipsync_rs_loader::{DownloadProgress, ModelAsset, asset_spec_for, install_asset_into};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tracing::{error, info, warn};
@@ -52,6 +54,68 @@ impl ModelCapabilities {
             gfpgan_coreml: paths.gfpgan_coreml.as_ref().is_some_and(|p| p.exists()),
         }
     }
+
+    /// Returns whether the weights for `asset` are already available on disk.
+    #[must_use]
+    pub const fn has_asset(&self, asset: ModelAsset) -> bool {
+        match asset {
+            ModelAsset::MuseTalkV15 => self.musetalk,
+            ModelAsset::GfpganV14Mlx => self.gfpgan_mlx || self.gfpgan_coreml,
+            ModelAsset::LatentSyncV16Mlx => self.latentsync,
+            _ => false,
+        }
+    }
+}
+
+/// Downloadable model metadata exposed to the Studio WebUI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalogItem {
+    /// Canonical model identifier (`"musetalk"`, `"gfpgan"`, `"latentsync"`).
+    pub model: &'static str,
+    /// Hugging Face repository ID (`owner/repo`).
+    pub repo_id: &'static str,
+    /// Upstream license identifier (`MIT`, `Apache-2.0`, `OpenRAIL++`).
+    pub license: &'static str,
+    /// Short upstream license notice shown prior to on-demand download.
+    pub license_notice: &'static str,
+    /// Approximate download size in bytes.
+    pub approx_size_bytes: u64,
+    /// Whether this model is already installed locally.
+    pub installed: bool,
+}
+
+/// Live status of an in-flight on-demand model download.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadStatus {
+    /// Canonical model identifier (`"musetalk"`, `"gfpgan"`, `"latentsync"`).
+    pub model: &'static str,
+    /// Associated [`StudioJob`] ID for polling.
+    pub job_id: String,
+    /// Bytes downloaded so far.
+    pub bytes_completed: u64,
+    /// Total expected bytes.
+    pub total_bytes: u64,
+}
+
+/// Result returned when starting (or joining) an on-demand model download.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadStartResponse {
+    /// Canonical model identifier.
+    pub model: &'static str,
+    /// `true` when the weights were already present locally and no download was needed.
+    pub already_installed: bool,
+    /// Active download job ID when a download is running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveDownload {
+    job_id: String,
+    progress: Arc<DownloadProgress>,
 }
 
 /// Summary of one prepared `.avatar` snapshot in the local Studio library.
@@ -151,6 +215,12 @@ pub struct StudioJob {
     pub result_id: Option<String>,
     /// Rendered clip metadata when `kind == "render"` and `status == "done"`.
     pub clip: Option<ClipMetadata>,
+    /// Bytes completed so far when `kind == "download"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_completed: Option<u64>,
+    /// Expected total bytes when `kind == "download"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
     /// Failure message when `status == "failed"`.
     pub error: Option<String>,
 }
@@ -235,12 +305,14 @@ pub struct StudioState {
     pub actor: GpuActorHandle,
     /// Root local data directory (`avatars/`, `outputs/`, `audio/`, `uploads/`).
     pub data_dir: PathBuf,
+    /// Local models directory used for discovery and on-demand downloads.
+    pub models_dir: PathBuf,
     /// Shared async HTTP client for local `voxcpm` requests.
     pub http: reqwest::Client,
     /// Auto-discovered or CLI-specified default `voxcpm` base URL.
     pub default_voxcpm_url: String,
-    /// Discovered local weight capabilities.
-    pub capabilities: ModelCapabilities,
+    model_paths: RwLock<ModelPaths>,
+    active_downloads: RwLock<HashMap<ModelAsset, ActiveDownload>>,
     jobs: RwLock<Vec<StudioJob>>,
     seq: AtomicU64,
 }
@@ -254,8 +326,9 @@ impl StudioState {
     pub async fn new(
         actor: GpuActorHandle,
         data_dir: PathBuf,
+        models_dir: PathBuf,
+        model_paths: ModelPaths,
         default_voxcpm_url: String,
-        capabilities: ModelCapabilities,
     ) -> anyhow::Result<Arc<Self>> {
         for sub in ["avatars", "outputs", "audio", "uploads"] {
             tokio::fs::create_dir_all(data_dir.join(sub)).await?;
@@ -267,12 +340,187 @@ impl StudioState {
         Ok(Arc::new(Self {
             actor,
             data_dir,
+            models_dir,
             http,
             default_voxcpm_url,
-            capabilities,
+            model_paths: RwLock::new(model_paths),
+            active_downloads: RwLock::new(HashMap::new()),
             jobs: RwLock::new(Vec::new()),
             seq: AtomicU64::new(1),
         }))
+    }
+
+    /// Returns current engine/enhancer capabilities based on resolved local weight files.
+    #[must_use]
+    pub fn capabilities(&self) -> ModelCapabilities {
+        self.model_paths
+            .read()
+            .map(|p| ModelCapabilities::from_paths(&p))
+            .unwrap_or_else(|_| {
+                ModelCapabilities::from_paths(&ModelPaths::discover(&self.models_dir))
+            })
+    }
+
+    /// Returns the downloadable model catalog annotated with local installation status.
+    #[must_use]
+    pub fn model_catalog(&self) -> Vec<ModelCatalogItem> {
+        let caps = self.capabilities();
+        ModelAsset::ALL
+            .iter()
+            .map(|&asset| {
+                let spec = asset_spec_for(asset);
+                ModelCatalogItem {
+                    model: asset.as_str(),
+                    repo_id: spec.repo_id,
+                    license: spec.license.spdx_id(),
+                    license_notice: spec.license_notice,
+                    approx_size_bytes: spec.approx_size_bytes,
+                    installed: caps.has_asset(asset),
+                }
+            })
+            .collect()
+    }
+
+    /// Returns live snapshots of all currently running model downloads.
+    #[must_use]
+    pub fn active_download_statuses(&self) -> Vec<ModelDownloadStatus> {
+        self.active_downloads
+            .read()
+            .map(|map| {
+                map.iter()
+                    .map(|(&asset, active)| {
+                        let snap = active.progress.snapshot();
+                        ModelDownloadStatus {
+                            model: asset.as_str(),
+                            job_id: active.job_id.clone(),
+                            bytes_completed: snap.bytes_completed,
+                            total_bytes: snap.total_bytes,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Refreshes local [`ModelPaths`] from `models_dir` and pushes any newly discovered paths to
+    /// the live GPU Actor without restarting the daemon.
+    pub async fn refresh_model_paths(&self) -> ModelCapabilities {
+        let discovered = ModelPaths::discover(&self.models_dir);
+        let updated = if let Ok(mut guard) = self.model_paths.write() {
+            guard.merge_discovered(discovered);
+            guard.clone()
+        } else {
+            discovered
+        };
+        if let Err(err) = self.actor.update_paths(updated.clone()).await {
+            warn!(error = %err, "failed to push refreshed model paths to GPU actor");
+        }
+        ModelCapabilities::from_paths(&updated)
+    }
+
+    /// Starts (or joins an in-flight) background Hugging Face download for `asset`, then hot-loads
+    /// the newly installed weights into the live GPU Actor on completion.
+    pub async fn start_model_download(
+        self: &Arc<Self>,
+        asset: ModelAsset,
+    ) -> ModelDownloadStartResponse {
+        // Re-check disk first in case weights were placed manually after startup.
+        let caps = self.refresh_model_paths().await;
+        if caps.has_asset(asset) {
+            return ModelDownloadStartResponse {
+                model: asset.as_str(),
+                already_installed: true,
+                job_id: None,
+            };
+        }
+
+        // Deduplicate concurrent download requests for the same asset.
+        if let Ok(map) = self.active_downloads.read()
+            && let Some(existing) = map.get(&asset)
+        {
+            return ModelDownloadStartResponse {
+                model: asset.as_str(),
+                already_installed: false,
+                job_id: Some(existing.job_id.clone()),
+            };
+        }
+
+        let spec = asset_spec_for(asset);
+        let progress = DownloadProgress::for_asset(asset);
+        let job = self.create_job(
+            "download",
+            format!("{} ({})", spec.repo_id, asset.as_str()),
+            "downloading",
+        );
+        let job_id = job.id.clone();
+
+        if let Ok(mut map) = self.active_downloads.write() {
+            if let Some(existing) = map.get(&asset) {
+                return ModelDownloadStartResponse {
+                    model: asset.as_str(),
+                    already_installed: false,
+                    job_id: Some(existing.job_id.clone()),
+                };
+            }
+            map.insert(
+                asset,
+                ActiveDownload {
+                    job_id: job_id.clone(),
+                    progress: Arc::clone(&progress),
+                },
+            );
+        }
+
+        let state = Arc::clone(self);
+        let models_dir = self.models_dir.clone();
+        let jid = job_id.clone();
+        tokio::spawn(async move {
+            info!(
+                model = asset.as_str(),
+                repo = spec.repo_id,
+                dir = %models_dir.display(),
+                "starting on-demand Hugging Face model download"
+            );
+            let res = tokio::task::spawn_blocking(move || {
+                install_asset_into(asset, &models_dir, Some(progress))
+            })
+            .await;
+
+            match res {
+                Ok(Ok(_files)) => {
+                    let _ = state.refresh_model_paths().await;
+                    if let Ok(mut map) = state.active_downloads.write() {
+                        map.remove(&asset);
+                    }
+                    state.finish_job(&jid, asset.as_str().to_owned(), None);
+                    info!(
+                        model = asset.as_str(),
+                        repo = spec.repo_id,
+                        "model download ready"
+                    );
+                }
+                Ok(Err(err)) => {
+                    if let Ok(mut map) = state.active_downloads.write() {
+                        map.remove(&asset);
+                    }
+                    error!(model = asset.as_str(), error = %err, "model download failed");
+                    state.fail_job(&jid, err.to_string());
+                }
+                Err(join_err) => {
+                    if let Ok(mut map) = state.active_downloads.write() {
+                        map.remove(&asset);
+                    }
+                    error!(model = asset.as_str(), error = %join_err, "download worker panicked");
+                    state.fail_job(&jid, format!("download worker failed: {join_err}"));
+                }
+            }
+        });
+
+        ModelDownloadStartResponse {
+            model: asset.as_str(),
+            already_installed: false,
+            job_id: Some(job_id),
+        }
     }
 
     /// Directory holding prepared `.avatar` snapshots.
@@ -319,6 +567,8 @@ impl StudioState {
             elapsed_ms: 0,
             result_id: None,
             clip: None,
+            bytes_completed: None,
+            total_bytes: None,
             error: None,
         };
         if let Ok(mut jobs) = self.jobs.write() {
@@ -365,7 +615,7 @@ impl StudioState {
         }
     }
 
-    /// Returns snapshots of all recent jobs with live `elapsed_ms`.
+    /// Returns snapshots of all recent jobs with live `elapsed_ms` and download progress.
     #[must_use]
     pub fn list_jobs(&self) -> Vec<StudioJob> {
         let now = now_unix_ms();
@@ -374,12 +624,7 @@ impl StudioState {
             .map(|jobs| {
                 jobs.iter()
                     .cloned()
-                    .map(|mut j| {
-                        if j.status == "running" || j.status == "queued" {
-                            j.elapsed_ms = now.saturating_sub(j.started_at_ms);
-                        }
-                        j
-                    })
+                    .map(|j| self.enrich_job(j, now))
                     .collect()
             })
             .unwrap_or_default()
@@ -389,14 +634,26 @@ impl StudioState {
     #[must_use]
     pub fn get_job(&self, job_id: &str) -> Option<StudioJob> {
         let now = now_unix_ms();
-        self.jobs.read().ok().and_then(|jobs| {
-            jobs.iter().find(|j| j.id == job_id).cloned().map(|mut j| {
-                if j.status == "running" || j.status == "queued" {
-                    j.elapsed_ms = now.saturating_sub(j.started_at_ms);
-                }
-                j
-            })
-        })
+        self.jobs
+            .read()
+            .ok()
+            .and_then(|jobs| jobs.iter().find(|j| j.id == job_id).cloned())
+            .map(|j| self.enrich_job(j, now))
+    }
+
+    fn enrich_job(&self, mut job: StudioJob, now_ms: u64) -> StudioJob {
+        if job.status == "running" || job.status == "queued" {
+            job.elapsed_ms = now_ms.saturating_sub(job.started_at_ms);
+            if job.kind == "download"
+                && let Ok(map) = self.active_downloads.read()
+                && let Some(active) = map.values().find(|a| a.job_id == job.id)
+            {
+                let snap = active.progress.snapshot();
+                job.bytes_completed = Some(snap.bytes_completed);
+                job.total_bytes = Some(snap.total_bytes);
+            }
+        }
+        job
     }
 
     /// Lists all prepared `.avatar` directories under `<data_dir>/avatars/` (newest first).

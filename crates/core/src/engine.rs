@@ -61,6 +61,8 @@ impl EngineKind {
 pub enum ModelLicense {
     /// Permissive MIT license (MuseTalk 1.5).
     Mit,
+    /// Permissive Apache-2.0 license (GFPGAN v1.4).
+    Apache2,
     /// CreativeML OpenRAIL++ license with responsible-AI use restrictions (LatentSync 1.6).
     OpenRailPlusPlus,
 }
@@ -71,6 +73,7 @@ impl ModelLicense {
     pub const fn spdx_id(self) -> &'static str {
         match self {
             Self::Mit => "MIT",
+            Self::Apache2 => "Apache-2.0",
             Self::OpenRailPlusPlus => "OpenRAIL++",
         }
     }

@@ -1,8 +1,10 @@
 //! Unified `lipsync` CLI for Apple Silicon local lip-sync avatars & embedded Lipsync Studio.
 //!
 //! Running `lipsync` with no subcommand starts the embedded bilingual Lipsync Studio WebUI on
-//! `http://127.0.0.1:8787`, auto-downloads MuseTalk 1.5 FP16 weights into `~/.lipsync-rs/models`
-//! on first run, auto-discovers a local `voxcpm` daemon, and opens your browser automatically.
+//! `http://127.0.0.1:8787`, auto-downloads MuseTalk 1.5 FP16 + MLX GFPGAN v1.4 weights into
+//! `~/.lipsync-rs/models` on first run, auto-discovers a local `voxcpm` daemon, and opens your
+//! browser automatically. LatentSync 1.6 MLX weights download on demand from Studio or via
+//! `lipsync download latentsync`.
 
 #![forbid(unsafe_code)]
 
@@ -23,7 +25,9 @@ use lipsync_rs_core::{
     ReferenceFramePolicy, RenderConfig, SamplerKind, VideoCodec,
 };
 use lipsync_rs_engine::{LipSyncEngine, ModelPaths, PrepareAvatarOptions};
-use lipsync_rs_loader::{inspect_safetensors_header, repo_spec_for, resolve_repo_files};
+use lipsync_rs_loader::{
+    ModelAsset, asset_spec_for, inspect_safetensors_header, install_asset_into,
+};
 use lipsync_rs_runtime::{NaxPolicy, RuntimeSession};
 use lipsync_rs_studio::{
     DEFAULT_STUDIO_BIND, StudioServerConfig, default_data_dir, run_studio,
@@ -31,7 +35,7 @@ use lipsync_rs_studio::{
 };
 use lipsync_rs_vae::AutoencoderKl;
 use lipsync_rs_video::prepare_avatar;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::daemon::{DaemonAction, run_daemon_action};
@@ -64,6 +68,52 @@ enum CliEngine {
     Musetalk,
     /// LatentSync 1.6 (512px high-definition lips, OpenRAIL++ weights).
     Latentsync,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliDownloadTarget {
+    /// Default startup bundle: MuseTalk 1.5 FP16 + MLX GFPGAN v1.4 (~2.0 GB).
+    Default,
+    /// MuseTalk 1.5 FP16 + shared VAE & Whisper encoders (~1.88 GB, MIT).
+    Musetalk,
+    /// Native MLX BF16 GFPGAN v1.4 512px face enhancer (~170 MB, Apache-2.0).
+    Gfpgan,
+    /// Native MLX FP16 LatentSync 1.6 3D U-Net (~2.54 GB, OpenRAIL++).
+    Latentsync,
+    /// Download all three models (MuseTalk 1.5 + MLX GFPGAN + LatentSync 1.6).
+    All,
+}
+
+impl CliDownloadTarget {
+    const fn assets(self) -> &'static [ModelAsset] {
+        match self {
+            Self::Default => ModelAsset::DEFAULT_STARTUP_ASSETS,
+            Self::Musetalk => &[ModelAsset::MuseTalkV15],
+            Self::Gfpgan => &[ModelAsset::GfpganV14Mlx],
+            Self::Latentsync => &[ModelAsset::LatentSyncV16Mlx],
+            Self::All => ModelAsset::ALL,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliModelInfoTarget {
+    /// MuseTalk 1.5 FP16 (`mlx-community/MuseTalk-1.5-fp16`).
+    Musetalk,
+    /// Native MLX BF16 GFPGAN v1.4 (`mlpupil/gfpgan-v1.4-mlx`).
+    Gfpgan,
+    /// Native MLX FP16 LatentSync 1.6 (`mlpupil/latentsync-1.6-mlx`).
+    Latentsync,
+}
+
+impl From<CliModelInfoTarget> for ModelAsset {
+    fn from(value: CliModelInfoTarget) -> Self {
+        match value {
+            CliModelInfoTarget::Musetalk => Self::MuseTalkV15,
+            CliModelInfoTarget::Gfpgan => Self::GfpganV14Mlx,
+            CliModelInfoTarget::Latentsync => Self::LatentSyncV16Mlx,
+        }
+    }
 }
 
 impl From<CliEngine> for EngineKind {
@@ -168,8 +218,8 @@ enum Command {
         /// Bind address for the Studio WebUI & HTTP API.
         #[arg(long, default_value = DEFAULT_STUDIO_BIND)]
         bind: SocketAddr,
-        /// Models directory (defaults to `~/.lipsync-rs/models`; auto-downloads MuseTalk on first
-        /// run).
+        /// Models directory (defaults to `~/.lipsync-rs/models`; auto-downloads MuseTalk +
+        /// MLX GFPGAN on first run).
         #[arg(long, env = "LIPSYNC_MODELS_DIR")]
         models_dir: Option<PathBuf>,
         /// Local `voxcpm-rs` daemon URL (auto-discovers `~/.voxcpm/daemon.json`).
@@ -181,7 +231,7 @@ enum Command {
         /// Do not automatically open the browser on startup.
         #[arg(long)]
         no_open: bool,
-        /// Disable automatic first-run download of MuseTalk 1.5 FP16 weights.
+        /// Disable automatic first-run download of MuseTalk 1.5 + MLX GFPGAN weights.
         #[arg(long)]
         no_auto_download: bool,
         /// Fail startup if an M5+ host lacks NAX kernels in `mlx.metallib`.
@@ -205,11 +255,11 @@ enum Command {
         #[arg(long)]
         wired_limit_gib: Option<usize>,
     },
-    /// Download pruned inference weights from Hugging Face into `~/.lipsync-rs/models`.
+    /// Download inference weights from Hugging Face into `~/.lipsync-rs/models`.
     Download {
-        /// Target engine (`musetalk` or `latentsync`; defaults to `musetalk`).
-        #[arg(value_enum, default_value_t = CliEngine::Musetalk)]
-        engine: CliEngine,
+        /// Target model bundle (`default`, `musetalk`, `gfpgan`, `latentsync`, or `all`).
+        #[arg(value_enum, default_value_t = CliDownloadTarget::Default)]
+        target: CliDownloadTarget,
         /// Destination models directory (defaults to `~/.lipsync-rs/models`).
         #[arg(long, env = "LIPSYNC_MODELS_DIR")]
         models_dir: Option<PathBuf>,
@@ -351,9 +401,9 @@ enum Command {
     },
     /// Display Hugging Face repository manifest, pruned training files, and license notice.
     ModelInfo {
-        /// Target engine (`musetalk` or `latentsync`).
-        #[arg(value_enum, default_value_t = CliEngine::Musetalk)]
-        engine: CliEngine,
+        /// Target model (`musetalk`, `gfpgan`, or `latentsync`).
+        #[arg(value_enum, default_value_t = CliModelInfoTarget::Musetalk)]
+        model: CliModelInfoTarget,
     },
 }
 
@@ -408,72 +458,84 @@ fn parse_dynamic_cfg(spec: &str) -> Result<GuidanceSchedule> {
     })
 }
 
-/// Ensures `models_dir/musetalk-1.5-fp16/` has `vae.safetensors`, `whisper_encoder.safetensors`,
-/// and `unet.safetensors`, automatically fetching from Hugging Face when missing.
-async fn ensure_musetalk_weights(models_dir: &Path, auto_download: bool) -> Result<()> {
+async fn asset_is_installed(asset: ModelAsset, models_dir: &Path) -> bool {
     let paths = ModelPaths::discover(models_dir);
-    let has_vae = tokio::fs::try_exists(&paths.vae_safetensors)
-        .await
-        .unwrap_or(false);
-    let has_whisper = tokio::fs::try_exists(&paths.whisper_safetensors)
-        .await
-        .unwrap_or(false);
-    let has_unet = paths.musetalk_unet.as_ref().is_some_and(|p| p.exists());
+    match asset {
+        ModelAsset::MuseTalkV15 => {
+            let has_vae = tokio::fs::try_exists(&paths.vae_safetensors)
+                .await
+                .unwrap_or(false);
+            let has_whisper = tokio::fs::try_exists(&paths.whisper_safetensors)
+                .await
+                .unwrap_or(false);
+            let has_unet = paths.musetalk_unet.as_ref().is_some_and(|p| p.exists());
+            has_vae && has_whisper && has_unet
+        }
+        ModelAsset::GfpganV14Mlx => {
+            paths.gfpgan_mlx.as_ref().is_some_and(|p| p.exists())
+                || paths.gfpgan_coreml.as_ref().is_some_and(|p| p.exists())
+        }
+        ModelAsset::LatentSyncV16Mlx => paths.latentsync_unet.as_ref().is_some_and(|p| p.exists()),
+        _ => false,
+    }
+}
 
-    if has_vae && has_whisper && has_unet {
+async fn download_asset_async(
+    asset: ModelAsset,
+    models_dir: &Path,
+) -> Result<std::collections::BTreeMap<String, PathBuf>> {
+    let dir = models_dir.to_path_buf();
+    let spec = asset_spec_for(asset);
+    tokio::task::spawn_blocking(move || install_asset_into(asset, &dir, None))
+        .await
+        .context("download worker panicked")?
+        .with_context(|| format!("failed to download `{}` from Hugging Face", spec.repo_id))
+}
+
+/// Ensures `asset` is available under `models_dir`, downloading from Hugging Face when missing
+/// and `auto_download` is `true`.
+async fn ensure_asset_weights(
+    asset: ModelAsset,
+    models_dir: &Path,
+    auto_download: bool,
+) -> Result<()> {
+    if asset_is_installed(asset, models_dir).await {
         return Ok(());
     }
     if !auto_download {
         bail!(
-            "models not found in {}; run `lipsync download` or pass `--models-dir <dir>`",
-            models_dir.display()
+            "{} weights not found in {}; run `lipsync download {}` or pass `--models-dir <dir>`",
+            asset.as_str(),
+            models_dir.display(),
+            asset.as_str(),
         );
     }
-
+    let spec = asset_spec_for(asset);
+    let size_mib = spec.approx_size_bytes / (1024 * 1024);
     info!(
+        model = asset.as_str(),
+        repo = spec.repo_id,
+        size_mib,
         dir = %models_dir.display(),
-        "first-run setup: downloading MuseTalk 1.5 FP16 weights from Hugging Face (mlx-community/MuseTalk-1.5-fp16)…"
+        "downloading model weights from Hugging Face…"
     );
-    install_hf_weights_into(EngineKind::MuseTalkV15, models_dir).await?;
+    download_asset_async(asset, models_dir).await?;
     Ok(())
 }
 
-/// Downloads pruned weights from Hugging Face and links/copies them into `models_dir/<subdir>`.
-async fn install_hf_weights_into(
-    engine: EngineKind,
-    models_dir: &Path,
-) -> Result<std::collections::BTreeMap<String, PathBuf>> {
-    let files = tokio::task::spawn_blocking(move || resolve_repo_files(engine))
-        .await
-        .context("download worker panicked")?
-        .context("failed to download pruned model weights from Hugging Face")?;
-
-    let subdir = match engine {
-        EngineKind::MuseTalkV15 => models_dir.join("musetalk-1.5-fp16"),
-        EngineKind::LatentSyncV16 => models_dir.join("latentsync-1.6"),
-    };
-    tokio::fs::create_dir_all(&subdir).await?;
-
-    for (rel_name, cached_path) in &files {
-        let dest = subdir.join(rel_name);
-        if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            if tokio::fs::symlink(cached_path, &dest).await.is_err() {
-                tokio::fs::copy(cached_path, &dest).await?;
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            tokio::fs::copy(cached_path, &dest).await?;
-        }
+/// Ensures the default startup weights (MuseTalk 1.5 FP16 + MLX GFPGAN v1.4) are present so the
+/// recommended Studio pipeline works out of the box on a fresh machine.
+async fn ensure_startup_weights(models_dir: &Path, auto_download: bool) -> Result<()> {
+    ensure_asset_weights(ModelAsset::MuseTalkV15, models_dir, auto_download).await?;
+    if auto_download
+        && let Err(err) = ensure_asset_weights(ModelAsset::GfpganV14Mlx, models_dir, true).await
+    {
+        warn!(
+            error = %err,
+            "optional MLX GFPGAN startup download failed; continuing with MuseTalk fast mode (retry from Studio or `lipsync download gfpgan`)"
+        );
     }
-    Ok(files)
+    Ok(())
 }
 
 /// Resolves `--avatar <path-or-name>`: uses the direct path if it exists, otherwise checks
@@ -535,7 +597,7 @@ async fn main() -> Result<()> {
             require_nax,
         } => {
             let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
-            ensure_musetalk_weights(&resolved_models, !no_auto_download).await?;
+            ensure_startup_weights(&resolved_models, !no_auto_download).await?;
             let paths = ModelPaths::discover(&resolved_models);
             let nax_policy = if require_nax {
                 NaxPolicy::Require
@@ -544,6 +606,7 @@ async fn main() -> Result<()> {
             };
             run_studio(StudioServerConfig {
                 paths,
+                models_dir: resolved_models,
                 data_dir,
                 bind,
                 voxcpm_url,
@@ -652,14 +715,17 @@ async fn main() -> Result<()> {
                 )?;
             }
         }
-        Command::ModelInfo { engine } => {
-            let spec = repo_spec_for(engine.into());
+        Command::ModelInfo { model } => {
+            let spec = asset_spec_for(model.into());
             let mut out = io::stdout().lock();
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&spec)?)?;
             } else {
-                writeln!(out, "Engine  : {}", spec.engine.as_str())?;
+                let size_mib = spec.approx_size_bytes as f64 / (1024.0 * 1024.0);
+                writeln!(out, "Model   : {}", spec.asset.as_str())?;
                 writeln!(out, "Repo    : {}", spec.repo_id)?;
+                writeln!(out, "Subdir  : {}", spec.local_subdir)?;
+                writeln!(out, "Size    : ~{size_mib:.1} MiB")?;
                 writeln!(out, "License : {}", spec.license.spdx_id())?;
                 writeln!(out, "Notice  : {}", spec.license_notice)?;
                 writeln!(out, "Required inference files:")?;
@@ -674,20 +740,32 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::Download { engine, models_dir } => {
+        Command::Download { target, models_dir } => {
             let target_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
-            let files = install_hf_weights_into(engine.into(), &target_models).await?;
+            let mut all_installed = std::collections::BTreeMap::new();
+            for &asset in target.assets() {
+                let spec = asset_spec_for(asset);
+                info!(
+                    model = asset.as_str(),
+                    repo = spec.repo_id,
+                    "downloading weights from Hugging Face…"
+                );
+                let files = download_asset_async(asset, &target_models).await?;
+                for (name, path) in files {
+                    all_installed.insert(format!("{}/{name}", spec.local_subdir), path);
+                }
+            }
             let mut out = io::stdout().lock();
             if cli.json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&files)?)?;
+                writeln!(out, "{}", serde_json::to_string_pretty(&all_installed)?)?;
             } else {
                 writeln!(
                     out,
                     "Installed {} model files into {}:",
-                    files.len(),
+                    all_installed.len(),
                     target_models.display()
                 )?;
-                for (name, path) in files {
+                for (name, path) in all_installed {
                     writeln!(out, "  {name} -> {}", path.display())?;
                 }
             }
@@ -705,7 +783,7 @@ async fn main() -> Result<()> {
         } => {
             let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
             if vae.is_none() {
-                ensure_musetalk_weights(&resolved_models, true).await?;
+                ensure_asset_weights(ModelAsset::MuseTalkV15, &resolved_models, true).await?;
             }
             let vae_path =
                 vae.unwrap_or_else(|| ModelPaths::discover(&resolved_models).vae_safetensors);
@@ -786,7 +864,13 @@ async fn main() -> Result<()> {
         } => {
             let resolved_models = models_dir.unwrap_or_else(|| data_dir.join("models"));
             if vae.is_none() && whisper.is_none() {
-                ensure_musetalk_weights(&resolved_models, true).await?;
+                ensure_asset_weights(ModelAsset::MuseTalkV15, &resolved_models, true).await?;
+            }
+            if gfpgan && gfpgan_model.is_none() {
+                ensure_asset_weights(ModelAsset::GfpganV14Mlx, &resolved_models, true).await?;
+            }
+            if matches!(cli_engine, CliEngine::Latentsync) && latentsync_unet.is_none() {
+                ensure_asset_weights(ModelAsset::LatentSyncV16Mlx, &resolved_models, true).await?;
             }
             let avatar_path = resolve_avatar_path(&avatar, &data_dir).await?;
 

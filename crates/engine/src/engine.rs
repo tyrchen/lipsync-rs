@@ -116,6 +116,29 @@ impl ModelPaths {
             gfpgan_coreml,
         }
     }
+
+    /// Fills any unset (or missing-on-disk) optional weight paths from a freshly discovered
+    /// [`ModelPaths`] without overriding explicit paths that already exist.
+    pub fn merge_discovered(&mut self, discovered: Self) {
+        if !self.vae_safetensors.exists() && discovered.vae_safetensors.exists() {
+            self.vae_safetensors = discovered.vae_safetensors;
+        }
+        if !self.whisper_safetensors.exists() && discovered.whisper_safetensors.exists() {
+            self.whisper_safetensors = discovered.whisper_safetensors;
+        }
+        if !self.musetalk_unet.as_ref().is_some_and(|p| p.exists()) {
+            self.musetalk_unet = discovered.musetalk_unet;
+        }
+        if !self.latentsync_unet.as_ref().is_some_and(|p| p.exists()) {
+            self.latentsync_unet = discovered.latentsync_unet;
+        }
+        if !self.gfpgan_mlx.as_ref().is_some_and(|p| p.exists()) {
+            self.gfpgan_mlx = discovered.gfpgan_mlx;
+        }
+        if !self.gfpgan_coreml.as_ref().is_some_and(|p| p.exists()) {
+            self.gfpgan_coreml = discovered.gfpgan_coreml;
+        }
+    }
 }
 
 /// Summary statistics returned after a completed video render.
@@ -187,6 +210,12 @@ impl LipSyncEngine {
     #[must_use]
     pub const fn runtime(&self) -> &RuntimeSession {
         &self.runtime
+    }
+
+    /// Updates discovered model weight paths at runtime (for example after an on-demand model
+    /// download completes) so newly installed engines or enhancers load lazily without restart.
+    pub fn update_paths(&mut self, paths: ModelPaths) {
+        self.paths = paths;
     }
 
     /// Returns which engines currently have their U-Net loaded in unified memory.

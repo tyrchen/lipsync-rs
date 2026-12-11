@@ -10,6 +10,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
 };
+use lipsync_rs_loader::ModelAsset;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -70,6 +71,12 @@ struct VoxCpmStatusQuery {
     url: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadModelRequest {
+    model: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StudioInfoResponse {
@@ -83,6 +90,8 @@ struct StudioInfoResponse {
     data_dir: String,
     voxcpm_url: String,
     capabilities: crate::studio::ModelCapabilities,
+    model_catalog: Vec<crate::studio::ModelCatalogItem>,
+    downloading_models: Vec<crate::studio::ModelDownloadStatus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,6 +121,7 @@ pub fn build_router(state: Arc<StudioState>) -> Router {
         .route("/v1/unload", post(handle_unload))
         // Studio info & VoxCPM bridge
         .route("/v1/studio/info", get(handle_studio_info))
+        .route("/v1/studio/models/download", post(handle_download_model))
         .route("/v1/studio/voxcpm/status", get(handle_voxcpm_status))
         .route("/v1/studio/voxcpm/tts", post(handle_voxcpm_tts))
         // Studio Avatar library
@@ -213,8 +223,33 @@ async fn handle_studio_info(
         uptime_secs: h.uptime_secs,
         data_dir: state.data_dir.display().to_string(),
         voxcpm_url: state.default_voxcpm_url.clone(),
-        capabilities: state.capabilities.clone(),
+        capabilities: state.capabilities(),
+        model_catalog: state.model_catalog(),
+        downloading_models: state.active_download_statuses(),
     }))
+}
+
+async fn handle_download_model(
+    State(state): State<Arc<StudioState>>,
+    Json(req): Json<DownloadModelRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    if req.model.len() > 64 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "model identifier exceeds maximum length".to_owned(),
+        ));
+    }
+    let asset = req
+        .model
+        .parse::<ModelAsset>()
+        .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
+    let resp = state.start_model_download(asset).await;
+    let code = if resp.already_installed {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((code, Json(resp)))
 }
 
 async fn handle_voxcpm_status(

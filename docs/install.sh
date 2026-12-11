@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://tyrchen.github.io/lipsync-rs/install.sh | sh
 # Optional env vars:
-#   LIPSYNC_VERSION=v0.1.2           Install a specific release tag (default: latest)
+#   LIPSYNC_VERSION=v0.1.3           Install a specific release tag (default: latest)
 #   LIPSYNC_VARIANT=universal|m5-nax Override variant auto-detection
 #   LIPSYNC_INSTALL_DIR=~/.local/bin Destination directory (default: ~/.local/bin)
 
@@ -116,4 +116,4 @@ esac
 echo ""
 echo "Get started with ONE command:"
 echo "  lipsync"
-echo "  (auto-downloads MuseTalk 1.5 FP16 on first run & opens Lipsync Studio at http://127.0.0.1:8787)"
+echo "  (auto-downloads MuseTalk 1.5 FP16 + MLX GFPGAN v1.4 on first run & opens Lipsync Studio at http://127.0.0.1:8787)"

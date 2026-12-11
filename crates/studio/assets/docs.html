@@ -62,7 +62,12 @@
   <h2>Studio Avatars, VoxCPM Bridge &amp; Async Render</h2>
   <div class="ep">
     <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/info</span></div>
-    <p>Returns hardware health, discovered model capabilities (MuseTalk / MLX GFPGAN / LatentSync), data directory, and default VoxCPM URL.</p>
+    <p>Returns hardware health, discovered model capabilities (MuseTalk / MLX GFPGAN / LatentSync), downloadable model catalog, active downloads, data directory, and default VoxCPM URL.</p>
+  </div>
+  <div class="ep">
+    <div class="ep-head"><span class="m POST">POST</span><span>/v1/studio/models/download</span></div>
+    <p>Starts (or joins) an on-demand Hugging Face weight download (<code>musetalk</code>, <code>gfpgan</code>, or <code>latentsync</code>) and hot-loads the installed weights into the live GPU actor without restarting.</p>
+    <pre>{ "model": "latentsync" }</pre>
   </div>
   <div class="ep">
     <div class="ep-head"><span class="m GET">GET</span><span>/v1/studio/voxcpm/status?url=http://127.0.0.1:8080</span></div>

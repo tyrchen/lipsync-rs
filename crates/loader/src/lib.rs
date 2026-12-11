@@ -18,9 +18,12 @@ pub mod manifest;
 pub mod prealign;
 
 pub use error::{LoaderError, Result};
-pub use hub::resolve_repo_files;
+pub use hub::{
+    DownloadProgress, DownloadProgressSnapshot, install_asset_into, resolve_asset_files,
+    resolve_repo_files,
+};
 pub use inspect::{SafetensorsSummary, TensorMeta, inspect_safetensors_header};
-pub use manifest::{ModelRepoSpec, repo_spec_for};
+pub use manifest::{AssetRepoSpec, ModelAsset, ModelRepoSpec, asset_spec_for, repo_spec_for};
 pub use prealign::{
     L0_HEAD_DIM_ORIG, L0_HEAD_DIM_PADDED, L0_NUM_HEADS, LoadStats, is_l0_self_attn_weight,
     load_mlx_safetensors_fp16, pad_head_dim_in_matrix_f16, pad_head_dim_out_matrix_f16,

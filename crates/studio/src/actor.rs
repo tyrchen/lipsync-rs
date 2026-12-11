@@ -108,6 +108,10 @@ enum ActorCmd {
     Unload {
         reply: oneshot::Sender<UnloadResponse>,
     },
+    UpdatePaths {
+        paths: ModelPaths,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// Cloneable async handle communicating with the dedicated MLX GPU Actor thread.
@@ -202,6 +206,10 @@ impl GpuActorHandle {
                                 active_memory_bytes,
                             });
                         }
+                        Ok(ActorCmd::UpdatePaths { paths, reply }) => {
+                            engine.update_paths(paths);
+                            let _ = reply.send(());
+                        }
                         Err(RecvTimeoutError::Timeout) => {
                             if !engine.loaded_engines().is_empty()
                                 && last_activity.elapsed() >= idle_timeout
@@ -269,6 +277,16 @@ impl GpuActorHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(ActorCmd::Unload { reply })
+            .map_err(|e| format!("GPU actor unavailable: {e}"))?;
+        rx.await
+            .map_err(|e| format!("GPU actor dropped reply: {e}"))
+    }
+
+    /// Updates discovered model paths on the live GPU engine after an on-demand download.
+    pub async fn update_paths(&self, paths: ModelPaths) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorCmd::UpdatePaths { paths, reply })
             .map_err(|e| format!("GPU actor unavailable: {e}"))?;
         rx.await
             .map_err(|e| format!("GPU actor dropped reply: {e}"))

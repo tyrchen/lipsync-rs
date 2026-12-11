@@ -1484,7 +1484,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lipsync-rs-audio"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "hound",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "rstest",
  "serde",
@@ -1529,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-coreml-face"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "objc2",
  "objc2-core-foundation",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "lipsync-rs-audio",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-kernels"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "mlx-rs",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-latentsync"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "lipsync-rs-audio",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-loader"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "hf-hub",
@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-musetalk"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "lipsync-rs-audio",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-runtime"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mlx-rs",
  "rstest",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-server"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -1643,12 +1643,13 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-studio"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "axum",
  "lipsync-rs-core",
  "lipsync-rs-engine",
+ "lipsync-rs-loader",
  "lipsync-rs-runtime",
  "reqwest",
  "serde",
@@ -1659,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-vae"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "lipsync-rs-kernels",
@@ -1670,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "lipsync-rs-video"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "lipsync-rs-core",

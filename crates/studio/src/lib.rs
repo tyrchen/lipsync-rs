@@ -23,7 +23,10 @@ use tracing::{info, warn};
 pub use crate::{
     actor::{GpuActorHandle, HealthResponse, PrepareRequest, RenderRequest, UnloadResponse},
     routes::build_router,
-    studio::{AvatarSummary, ClipMetadata, ModelCapabilities, StudioJob, StudioState},
+    studio::{
+        AvatarSummary, ClipMetadata, ModelCapabilities, ModelCatalogItem, ModelDownloadStatus,
+        StudioJob, StudioState,
+    },
     voxcpm::{DEFAULT_VOXCPM_URL, VoxCpmStatus, discover_voxcpm_url},
 };
 
@@ -35,6 +38,8 @@ pub const DEFAULT_STUDIO_BIND: &str = "127.0.0.1:8787";
 pub struct StudioServerConfig {
     /// Resolved local model weight paths.
     pub paths: ModelPaths,
+    /// Models directory used for on-demand downloads (`<data_dir>/models` by default).
+    pub models_dir: PathBuf,
     /// Local data directory holding `avatars/`, `outputs/`, `audio/`, and `uploads/`.
     pub data_dir: PathBuf,
     /// Socket address to listen on (default `127.0.0.1:8787`).
@@ -96,15 +101,15 @@ pub async fn bind_or_fallback(requested: SocketAddr) -> anyhow::Result<(TcpListe
 /// Returns an error if the GPU Actor fails to initialize, data directories cannot be created,
 /// or the TCP listener cannot bind to `cfg.bind` or a fallback port.
 pub async fn run_studio(cfg: StudioServerConfig) -> anyhow::Result<()> {
-    let capabilities = ModelCapabilities::from_paths(&cfg.paths);
     let default_voxcpm_url = discover_voxcpm_url(cfg.voxcpm_url.as_deref()).await;
 
-    let actor = GpuActorHandle::spawn(cfg.paths, cfg.nax_policy, cfg.idle_timeout)?;
+    let actor = GpuActorHandle::spawn(cfg.paths.clone(), cfg.nax_policy, cfg.idle_timeout)?;
     let state = StudioState::new(
         actor,
         cfg.data_dir.clone(),
+        cfg.models_dir.clone(),
+        cfg.paths,
         default_voxcpm_url.clone(),
-        capabilities,
     )
     .await?;
     let app = build_router(state);

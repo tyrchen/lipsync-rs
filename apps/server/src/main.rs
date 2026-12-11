@@ -88,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
 
     run_studio(StudioServerConfig {
         paths,
+        models_dir,
         data_dir,
         bind: args.bind,
         voxcpm_url: args.voxcpm_url,
